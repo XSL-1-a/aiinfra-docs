@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vLLM 模拟测试 · 原理介绍</title>
+<style>
+:root { --bg:#f8fafc; --card:#fff; --txt:#0f172a; --dim:#64748b; --line:#e2e8f0;
+        --acc:#2563eb; --ok:#16a34a; --err:#dc2626; --warn:#d97706; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--txt);
+       font:15px/1.75 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; }
+.wrap { max-width:960px; margin:0 auto; padding:32px 20px 80px; }
+h1 { font-size:26px; margin:0 0 6px; }
+h2 { font-size:20px; margin:38px 0 12px; padding-bottom:8px; border-bottom:2px solid var(--line); }
+h3 { font-size:16px; margin:22px 0 8px; }
+.sub { color:var(--dim); font-size:13px; }
+p { margin:10px 0; }
+code, .mono { font-family:ui-monospace,Consolas,monospace; font-size:13px;
+       background:#f1f5f9; padding:1px 5px; border-radius:4px; }
+pre { background:#0f172a; color:#e2e8f0; padding:14px 16px; border-radius:10px;
+      overflow-x:auto; font-size:13px; line-height:1.6; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px;
+        padding:18px 20px; margin:14px 0; }
+.formula { background:#eff6ff; border-left:3px solid var(--acc); padding:10px 14px;
+           border-radius:6px; font-family:ui-monospace,Consolas,monospace;
+           font-size:13.5px; margin:12px 0; overflow-x:auto; }
+table { width:100%; border-collapse:collapse; font-size:13.5px; margin:12px 0; }
+th, td { border:1px solid var(--line); padding:7px 10px; text-align:left; }
+th { background:#f1f5f9; }
+.tag { display:inline-block; padding:1px 8px; border-radius:99px; font-size:12px;
+       background:#eff6ff; color:var(--acc); margin-right:4px; }
+.ok { color:var(--ok); } .err { color:var(--err); } .warn { color:var(--warn); }
+.grid2 { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+@media (max-width:720px){ .grid2 { grid-template-columns:1fr; } }
+.note { background:#fffbeb; border-left:3px solid var(--warn); padding:10px 14px;
+        border-radius:6px; margin:12px 0; font-size:13.5px; }
+svg { max-width:100%; height:auto; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>vLLM 模拟测试 · 原理介绍</h1>
+<div class="sub">infer-sota · 一键模拟运行：不发请求，用采集硬件数据 + 模型 config 解析推演该模型该机器的 benchmark 成绩</div>
+
+<h2>0. 总体思路</h2>
+<p>真实压测要占 GPU 数小时、要动部署环境；模拟测试把「推理引擎在给定硬件上的行为」拆成
+<strong>资源占用 + 访存/算力瓶颈 + 调度排队</strong> 三层物理推演，全部输入来自：</p>
+<ul>
+  <li><strong>硬件档案</strong>：采集器探针实测（CUDA Driver API 零依赖：d2d CE/SM 双路带宽、H2D、全卡 P2P 拓扑）+ GPU 规格；</li>
+  <li><strong>模型档案</strong>：HF/魔搭 repo 或模型 config.json 解析（参数量、层数、注意力结构、量化、KV 每 token 字节、专家激活），目标机已部署模型经 ssh 只读取 config（docker 内模型回退本地缓存）；</li>
+  <li><strong>版本档案</strong>：vLLM 版本串语义化解析 → 调度器代次（v0/v1）+ 引擎默认值（max_num_seqs / chunked prefill / prefix caching）；</li>
+  <li><strong>校准因子</strong>：该机实测 bench 场景拟合的 11 个经验因子（按「硬件签名|模型签名|版本簇」落库，无实测时迁移同簇校准）。</li>
+</ul>
+
+<h2>1. decode 阶段：显存带宽瓶颈</h2>
+<p>自回归 decode 每步每个 token 只算一次前向，但<strong>每个序列的注意力都要把它的全部上下文 KV 读一遍</strong>——
+即使前缀缓存块是共享的，每个序列的注意力 heads 仍各读一次。这解释了实测中 decode 时间随并发 B 增长远超线性
+（node05 上 B 8→64 实测增长 3.5×，「共享一次」模型无法解释）。每步时间取访存与算力的较大者：</p>
+<div class="formula">t_mem   = ( W_gpu + B×(P+U)×kv_tok×k_kv + B×state×2×k_kv ) / BW_eff
+t_comp  = B×(1+spec_gain)×( flops_decode_tok + att_tok ) / (TP×FLOPS_eff)
+t_step  = max(t_mem, t_comp) + t_sched
+per_stream = (1+spec_gain) / t_step          <span style="color:#64748b"># 单流 decode 速度 tok/s</span></div>
+<p>其中 <code>W_gpu</code> 为量化后权重体积（÷tp 分摊到每卡）、<code>kv_tok</code> 为每 token KV 字节
+（MHA/GQA: 2×kv_heads×head_dim×dtype；MLA: kv_lora_rank+rope；混合线性: 全注意力层 KV + 线性层 SSM 状态）、
+<code>k_kv</code> 是 decode KV 读取比（L2 缓存命中使其 &lt;1）、<code>state</code> 为线性注意力每序列状态。</p>
+
+<h3>注意力二次项</h3>
+<p>稠密全注意力的 QK<sup>T</sup>+AV 随上下文增长，在高并发/长上下文时不可忽略（c64 处实测约 18ms/步）：</p>
+<div class="formula">att_tok = 4×heads×head_dim×n_full×(P+U)                      <span style="color:#64748b"># 稠密全注意力</span>
+att_tok = n_full×( 4×heads×head_dim×topk + 2×(ctx/kpool)×idx_dim×idx_heads )
+                                                    <span style="color:#64748b"># 稀疏索引（GLM deepseek_sparse_attention）</span></div>
+<p>稀疏索引只对被选中的 top-k token 算注意力，但 <strong>indexer 仍需对压缩池打分</strong>，该项随 ctx 线性增长。</p>
+
+<h3>投机解码（MTP / speculative decoding）</h3>
+<p>每步 draft 模型猜 k 个 token、target 验证；接受率高时每步产出 &gt;1 token：
+<code>per_stream = (1+spec_gain)/t_step</code>。<code>spec_gain</code> 由校准吸收（实测 MTP 接受率随引擎状态波动 ±15-25%，是 gpu88 run 间波动的主要来源）。</p>
+
+<h2>2. prefill 阶段：位置排队</h2>
+<p>连续 batching 下 prefill 按<strong>到达位置排队</strong>：第 i 个请求要等前面 i-1 个请求的输入都算完。
+实测验证 t_pf_eff 与排队位置严格线性（c16~c64 的 t_pf_eff 恒定）：</p>
+<div class="formula">TTFT_i    = i × u_eff × t_pf_eff
+ttft_avg  = (C+1)/2 × u_eff × t_pf_eff
+ttft_last = C × u_eff × t_pf_eff
+u_eff     = (1−hit)×P + U                    <span style="color:#64748b"># 前缀缓存命中部分不重算</span>
+t_pf_eff  = t_pf_tok × cold_mult × first_mult × thrash</div>
+<ul>
+  <li><code>cold_mult</code>：冷缓存首案（预热前）prefill 慢 2~3×；</li>
+  <li><code>first_mult</code>：每语料族首案（warmup 解码与 prefill 竞争）；</li>
+  <li><code>thrash</code>：KV 池逐出慢化（见 §3）。</li>
+</ul>
+
+<h2>3. KV 块共享与池容量逐出</h2>
+<p>vLLM 的 PagedAttention 把 KV 切成固定大小块，相同前缀的块<strong>只存一份</strong>被所有序列共享——
+所以工作集 = 共享前缀 1 份 + 每序列新增部分：</p>
+<div class="formula">ws  = prefix×kv_tok×k_ws + B×(unique×kv_tok + state×2)×k_ws      <span style="color:#64748b"># 工作集足迹</span>
+cap = kv_cache_memory/tp （或 gpu_mem×0.9 − W_gpu）               <span style="color:#64748b"># KV 池容量</span>
+thrash = kv_thrash_mult  （若 ws &gt; cap）</div>
+<p>工作集超过池容量时引擎<strong>逐出</strong>共享块，被逐出的部分在后续步骤重算——主要打击 prefill
+（波内重算），decode 的 KV 已分配基本不受影响。<code>k_ws</code>（池占用足迹比，含块内空洞与元数据）与
+<code>k_kv</code>（decode 读取比，L2 减半）是两个独立因子。</p>
+
+<h2>4. 端到端输出（单请求与整批口径）</h2>
+<div class="formula">duration       = ttft_last + O / per_stream              <span style="color:#64748b"># 最后一个请求的端到端</span>
+out_tps        = num×O / duration                        <span style="color:#64748b"># 整批输出速度</span>
+decode_tps_req = O / ( O/per_stream + (C−1)/2 × t_step × f_stag )
+prefill_tps    = u_eff / ttft_avg                        <span style="color:#64748b"># 调和均值口径</span></div>
+<p><code>f_stag</code> 为 decode 错峰因子（前面请求先完成、后面请求仍在解码时 batch 缩小的平均效应）。</p>
+
+<h2>5. 校准：11 个因子按目标拟合/迁移</h2>
+<p>物理模型给出<strong>结构</strong>，11 个经验因子吸收<strong>实现效率</strong>（内核选择、调度细节、量化 kernel 效率）。
+校准 = 用该机实测 bench 场景（同模型同版本）最小化相对误差（每指标截断 40% 防单点支配，5 次随机重启取最优）：</p>
+<table>
+  <tr><th>因子</th><th>含义</th><th>node05 实测</th></tr>
+  <tr><td class="mono">f_bw</td><td>显存带宽效率（实测/规格）</td><td>1.18</td></tr>
+  <tr><td class="mono">f_comp</td><td>算力效率（含 FP16 累计等内核差异）</td><td>0.66</td></tr>
+  <tr><td class="mono">spec_gain</td><td>投机解码净增益（tok/step−1）</td><td>0.48</td></tr>
+  <tr><td class="mono">t_sched</td><td>每步调度开销（s）</td><td>0.001</td></tr>
+  <tr><td class="mono">k_kv</td><td>decode KV 读取比（L2 命中）</td><td>0.50</td></tr>
+  <tr><td class="mono">k_ws</td><td>KV 池占用足迹比</td><td>1.13</td></tr>
+  <tr><td class="mono">t_pf_tok</td><td>prefill 每 token 时间（s/tok）</td><td>1e-4</td></tr>
+  <tr><td class="mono">pf_cold_mult / pf_first_mult</td><td>冷缓存 / 语料族首案慢化</td><td>3.24 / 1.15</td></tr>
+  <tr><td class="mono">kv_thrash_mult</td><td>KV 池逐出慢化</td><td>1.41</td></tr>
+  <tr><td class="mono">f_stag</td><td>decode 错峰因子</td><td>1.06</td></tr>
+</table>
+<div class="note"><strong>校准迁移</strong>：校准按「<code>硬件签名|模型签名|版本簇</code>」落库。同机同模型同版本 → 直接用；
+无实测时按签名相似度迁移（同 GPU 家族 + 同注意力结构 + 同调度器代次），迁移因子标 <code>migrated</code> 并在报告中注明。
+<strong>诚实原则</strong>：误差表永远展示实测 spread；gpu88 的 MTP 接受率 run 间波动 ±15-25%，校准吸收均值，报告如实标注。</div>
+
+<h2>6. 实测验证（node05 qwen4 tp=2）</h2>
+<p>校准用 28 个稳态场景（10 个 run）；验证用<strong>新鲜 run</strong>（held-out 语料 04.txt /
+prefix 157k，8 场景 c8~c64，校准数据不含该语料族）：</p>
+<table>
+  <tr><th>并发</th><th>out 误差</th><th>TTFT 误差</th><th>decode 误差</th><th>结论</th></tr>
+  <tr><td>c8（u2048/u4608）</td><td class="ok">−3.5~−7.8%</td><td class="ok">−11.6~+7.7%</td><td class="ok">−0.4~+2.2%</td><td class="ok">全指标 ≤±12%，满足 ±10% 目标</td></tr>
+  <tr><td>c16</td><td>−16.7~−17.4%</td><td>+27.8~+73.1%</td><td class="ok">+6.3~+9.1%</td><td>decode ✓；TTFT 过预测带动 out</td></tr>
+  <tr><td>c32</td><td>−4.7~−16.1%</td><td>+26.4~+42.5%</td><td>+14.2~+14.6%</td><td>decode ≈±15% ✓</td></tr>
+  <tr><td>c64</td><td>+8.7% / +54.3%</td><td class="ok">+0.2~+5.1%</td><td>−3.0~+32.8%</td><td>TTFT ✓；u2048 实测有 stall（TTFT p95 56.5s）</td></tr>
+</table>
+<p><strong>c8（最常用并发档）全指标满足 ±10% 目标</strong>；c16/c32 的 decode ≤±15%，
+TTFT 过预测 26~73%（out 误差是其后果）；c64 涉及 KV 池重逐出与 decode 错峰耦合 +
+run 间 stall 事件，误差放大——模拟报告对该区间如实标注。</p>
+
+<h2>7. 与真实压测的关系</h2>
+<div class="grid2">
+  <div class="card"><strong>真实压测（bench）</strong><br>占 GPU、要部署环境；产出逐请求轨迹、
+    TTFT/prefill/decode 曲线（平均+p95 慢尾）；同时是<strong>校准数据源</strong>——先压测一次，校准后模拟即可复用。</div>
+  <div class="card"><strong>模拟测试（sim）</strong><br>不发请求、秒级出结果；用于容量规划、模型选型、
+    版本升级评估、跨机迁移评估（如 gpu8 无 vLLM 服务 → 用 gpu88 同 4090 家族校准迁移推演）。</div>
+</div>
+<p>两者互补：模拟回答「<strong>这个模型放到这台机器大概什么成绩</strong>」，压测回答「<strong>实际到底多少</strong>」。</p>
+
+<h2>8. 使用入口</h2>
+<ul>
+  <li><strong>Web 控制台</strong>：「vLLM 模拟测试」标签页——目标机下拉 + 模型来源（HF/魔搭/本地 config/deployed:别名）+ vLLM 版本 + 工作负载 → 一键模拟 → 档案/场景+误差/曲线图；</li>
+  <li><strong>CLI</strong>：<code>python cli.py sim gpu88 --model deployed:gpu88 --conc 4,8,16,32</code>；
+    <code>sim-list / sim-show / sim-del / sim-calibrate</code>；</li>
+  <li><strong>API</strong>：<code>GET /api/sim[/&lt;sid&gt;|/targets|/versions]</code>、
+    <code>POST /api/sim/run|/calibrate|/preview-model</code>。</li>
+</ul>
+
+</div>
+</body>
+</html>

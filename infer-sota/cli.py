@@ -65,6 +65,11 @@ HELP = """命令:
   bench-list [别名]           benchmark 历史列表
   bench-show <runID>          展示某次 benchmark（引擎档案 + 场景指标 + 曲线图）
   bench-del <runID>           删除某次 benchmark（含轨迹文件）
+  sim <别名> [选项]           一键 vLLM 模拟测试（不发请求，纯解析推演，见下）
+  sim-list [别名]             模拟测试历史列表
+  sim-show <simID>            展示某次模拟（模型/硬件/版本档案 + 场景 + 误差）
+  sim-del <simID>             删除某次模拟记录
+  sim-calibrate <别名>        用该机实测 bench 场景校准模拟因子（落库）
   web [端口]                  启动本地 Web 控制台（默认 5000，Ctrl+C 退出）
   quit / exit                 退出
 
@@ -88,12 +93,35 @@ bench 选项:
 提示: 密码认证的服务器可用 register <别名> --password / collect <别名> --password
      （密码只在使用时输入，不落盘）"""
 
+SIM_HELP = """
+sim 选项（全部输入可选，模拟 = 用采集数据推演该模型该机器的 benchmark 成绩）:
+  --model <来源>              模型来源（必需）:
+                                HF/魔搭 repo id（如 Qwen/Qwen3-32B）
+                                本地 config.json 路径
+                                deployed:<别名>（该机已部署模型，经 ssh 只读取 config）
+                                远端模型目录（如 /models/Qwen4-35B-A3B-FP8，需先选目标机）
+  --version <版本串>          vLLM 版本（任意串：已知档映射 + dev/fork 标注；
+                                缺省 generic）
+  --conc 8,16,32              并发列表（默认 8,16,32,64,96,128）
+  --prefix 131072             共享前缀 token 数（默认 131072 = 128k）
+  --unique 2048,4608          新增前缀列表（默认 2048 与 4608）
+  --out-div 4                 输出 = 新增输入 ÷ 该值（默认 4）
+  --num N                     每场景请求数
+  --no-calib                  不使用校准因子（纯物理推演，误差可能放大）
+  --hw <JSON>                 自定义硬件 JSON（无采集数据时；如 '{"gpu_count":8,
+                                "gpu_name":"RTX 4090","gpu_mem_gb":48}'）
+说明: 模拟输出 TTFT / prefill 速度 / decode 速度 / out 速度 + 模拟 vs 实测误差
+      （该机有实测同场景时）；校准因子按目标（硬件|模型|版本簇）拟合/迁移。
+"""
+
 
 class Cli:
     def __init__(self):
         self.svc = CollectorService()
+        from simulator.service import SimulatorService
         # 启动即从 config/ssh_config 自动补齐注册（config 被删时才需要手动 register）
         self.synced = self.svc.sync_from_config()
+        self.sim_svc = SimulatorService(collector_service=self.svc)
 
     # ---------- 各命令 ----------
     def cmd_list(self, _args):
@@ -373,6 +401,165 @@ class Cli:
         except KeyboardInterrupt:
             print("\nWeb 控制台已退出")
 
+    # ---------- 模拟测试命令 ----------
+    def _sim_opts(self, args):
+        """sim 选项解析：--model/--version/--conc/--prefix/--unique/--out-div/
+        --num/--no-calib/--hw。"""
+        opts = {"model": None, "version": None, "conc": None, "prefix": None,
+                "unique": None, "out_div": None, "num": None,
+                "no_calib": False, "hw": None}
+        i = 0
+        while i < len(args):
+            tok = args[i]
+            if tok == "--model" and i + 1 < len(args):
+                opts["model"] = args[i + 1]
+                i += 2
+            elif tok == "--version" and i + 1 < len(args):
+                opts["version"] = args[i + 1]
+                i += 2
+            elif tok == "--conc" and i + 1 < len(args):
+                opts["conc"] = [int(x) for x in args[i + 1].split(",") if x.strip()]
+                i += 2
+            elif tok == "--prefix" and i + 1 < len(args):
+                opts["prefix"] = int(args[i + 1])
+                i += 2
+            elif tok == "--unique" and i + 1 < len(args):
+                opts["unique"] = [int(x) for x in args[i + 1].split(",") if x.strip()]
+                i += 2
+            elif tok == "--out-div" and i + 1 < len(args):
+                opts["out_div"] = int(args[i + 1])
+                i += 2
+            elif tok == "--num" and i + 1 < len(args):
+                opts["num"] = int(args[i + 1])
+                i += 2
+            elif tok == "--no-calib":
+                opts["no_calib"] = True
+                i += 1
+            elif tok == "--hw" and i + 1 < len(args):
+                opts["hw"] = args[i + 1]
+                i += 2
+            else:
+                i += 1
+        return opts
+
+    def cmd_sim(self, args):
+        opts = self._sim_opts(args)
+        alias = args[0] if args and not args[0].startswith("--") else None
+        if not opts["model"]:
+            print(SIM_HELP)
+            print("用法: sim <别名> --model <HF/魔搭 repo | config路径 | deployed:别名>")
+            return
+        if not alias and not opts["hw"]:
+            alias = self._pick_server()
+            if not alias:
+                return
+        workload = {}
+        if opts["conc"]:
+            workload["conc"] = opts["conc"]
+        if opts["prefix"]:
+            workload["prefix_tokens"] = opts["prefix"]
+        if opts["unique"]:
+            workload["unique_tokens"] = opts["unique"]
+        if opts["out_div"]:
+            workload["out_div"] = opts["out_div"]
+        if opts["num"]:
+            workload["num"] = opts["num"]
+        custom_hw = None
+        if opts["hw"]:
+            import json as _json
+            try:
+                custom_hw = _json.loads(opts["hw"])
+            except Exception as e:
+                print("[x] 自定义硬件 JSON 解析失败: %r" % e)
+                return
+        try:
+            row = self.sim_svc.run_simulation(
+                alias=alias, custom_hw=custom_hw, model_source=opts["model"],
+                vllm_version=opts["version"], workload=workload,
+                use_calibration=not opts["no_calib"], store=self.svc.store)
+        except Exception as e:
+            print("[x] 模拟失败: %s" % e)
+            return
+        from simulator import report as sim_report
+        print(sim_report.render_text(row))
+
+    def cmd_sim_list(self, args):
+        alias = args[0] if args and not args[0].startswith("-") else None
+        runs = self.svc.store.list_sim_runs(alias=alias, limit=20)
+        if not runs:
+            print("（尚无模拟记录，试试: sim <别名> --model <来源>）")
+            return
+        rows = []
+        for r in runs:
+            mp = r.get("model") or {}
+            hw = r.get("hardware") or {}
+            sc = r.get("summary") or []
+            best = max([s.get("out_tok_per_s") or 0 for s in sc] or [0])
+            rows.append([r["id"], r.get("alias"), r.get("status"),
+                         mp.get("name") or "-", hw.get("alias") or "-",
+                         len(sc), _f(best), r.get("collected_at") or "-"])
+        print(_table(["模拟ID", "主机", "状态", "模型", "硬件", "场景数", "峰值out", "时间"], rows))
+        cals = self.svc.store.list_sim_calibrations()
+        if cals:
+            print("-" * 100)
+            print(_table(["校准目标", "主机", "模型", "拟合误差%", "场景数", "时间"],
+                         [[c.get("target_key"), c.get("alias"), c.get("model_name"),
+                           _f(c.get("fit_error")), c.get("n_scenes"),
+                           c.get("calibrated_at")] for c in cals[:10]]))
+
+    def cmd_sim_show(self, args):
+        if not args:
+            runs = self.svc.store.list_sim_runs(limit=1)
+            if not runs:
+                print("用法: sim-show <simID>（sim-list 可查）")
+                return
+            sid = runs[0]["id"]
+        else:
+            sid = args[0]
+        run = self.svc.store.get_sim_run(sid)
+        if run is None:
+            print("[x] 记录不存在: %s" % sid)
+            return
+        from simulator import report as sim_report
+        print(sim_report.render_text(run))
+
+    def cmd_sim_del(self, args):
+        if not args:
+            print("用法: sim-del <simID>（sim-list 可查）")
+            return
+        sid = args[0]
+        if not self.svc.store.delete_sim_run(sid):
+            print("[x] 记录不存在: %s" % sid)
+            return
+        print("[ok] 已删除 %s" % sid)
+
+    def cmd_sim_calibrate(self, args):
+        if not args:
+            print("用法: sim-calibrate <别名> [--model-name qwen4] [--version 0.5.4]")
+            return
+        alias = args[0]
+        model_name = None
+        version = None
+        i = 1
+        while i < len(args):
+            if args[i] == "--model-name" and i + 1 < len(args):
+                model_name = args[i + 1]
+                i += 2
+            elif args[i] == "--version" and i + 1 < len(args):
+                version = args[i + 1]
+                i += 2
+            else:
+                i += 1
+        try:
+            r = self.sim_svc.calibrate_target(alias, model_name=model_name,
+                                              vllm_version=version, store=self.svc.store)
+        except Exception as e:
+            print("[x] 校准失败: %s" % e)
+            return
+        print("[ok] 校准完成 %s（拟合误差 %s%%，%s 个场景）" % (
+            r["key"], r["fit_error"], r["n_scenes"]))
+        print("  因子: %s" % {k: round(v, 4) for k, v in (r["factors"] or {}).items()})
+
     # ---------- 辅助 ----------
     def _offer_password(self, retry):
         try:
@@ -463,6 +650,16 @@ class Cli:
                 self.cmd_bench_show(args)
             elif cmd in ("bench-del", "benchdelete"):
                 self.cmd_bench_del(args)
+            elif cmd == "sim":
+                self.cmd_sim(args)
+            elif cmd in ("sim-list", "simlist"):
+                self.cmd_sim_list(args)
+            elif cmd in ("sim-show", "simshow"):
+                self.cmd_sim_show(args)
+            elif cmd in ("sim-del", "simdelete"):
+                self.cmd_sim_del(args)
+            elif cmd in ("sim-calibrate", "simcalibrate"):
+                self.cmd_sim_calibrate(args)
             elif cmd == "web":
                 self.cmd_web(args)
             else:
@@ -540,6 +737,16 @@ def build_parser():
     p.add_argument("run_id", nargs="?")
     p = sub.add_parser("bench-del", help="删除某次 benchmark（含轨迹文件）")
     p.add_argument("run_id")
+    p = sub.add_parser("sim", help="一键 vLLM 模拟测试（纯解析推演，不发请求）")
+    p.add_argument("opts", nargs=argparse.REMAINDER, help="别名与 sim 选项")
+    p = sub.add_parser("sim-list", help="模拟测试历史列表")
+    p.add_argument("args", nargs="*")
+    p = sub.add_parser("sim-show", help="展示某次模拟详情")
+    p.add_argument("sim_id", nargs="?")
+    p = sub.add_parser("sim-del", help="删除某次模拟记录")
+    p.add_argument("sim_id")
+    p = sub.add_parser("sim-calibrate", help="用实测 bench 场景校准模拟因子")
+    p.add_argument("opts", nargs=argparse.REMAINDER, help="别名与校准选项")
     p = sub.add_parser("serve", help="启动 Web 控制台")
     p.add_argument("--port", type=int, default=5000)
     return ap
@@ -579,6 +786,16 @@ def main(argv=None):
         cli.cmd_bench_show([ns.run_id] if ns.run_id else [])
     elif ns.cmd == "bench-del":
         cli.cmd_bench_del([ns.run_id])
+    elif ns.cmd == "sim":
+        cli.cmd_sim(ns.opts)
+    elif ns.cmd == "sim-list":
+        cli.cmd_sim_list(ns.args)
+    elif ns.cmd == "sim-show":
+        cli.cmd_sim_show([ns.sim_id] if ns.sim_id else [])
+    elif ns.cmd == "sim-del":
+        cli.cmd_sim_del([ns.sim_id])
+    elif ns.cmd == "sim-calibrate":
+        cli.cmd_sim_calibrate(ns.opts)
     elif ns.cmd == "serve":
         cli.cmd_web([str(ns.port)])
     return 0

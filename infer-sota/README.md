@@ -1,6 +1,8 @@
-# infer-sota GPU 采集器
+# infer-sota GPU 采集器 + vLLM 模拟测试
 
-采集某台特定远程/本地服务器的 GPU 相关数据并模拟存档（SQLite），为后期 **vLLM 模拟计算模型** 做准备。
+采集某台特定远程/本地服务器的 GPU 相关数据并模拟存档（SQLite）；在此之上提供
+**vLLM 模拟测试**：输入选取 vLLM 版本 + 模型（HF/魔搭/本地 config/目标机已部署），
+用采集的 GPU/CPU/拓扑数据模拟硬件，一键模拟该模型该机器的 benchmark 成绩（不发请求）。
 
 ## 采集内容（29 项）
 
@@ -38,8 +40,18 @@ infer-sota/
 │   ├── nvidia.py          #   nvidia-smi 命令与解析
 │   ├── gpu_probe_cuda.py  #   带宽探针：CUDA Driver API 直测（单文件零依赖，首选）
 │   ├── probe.py           #   探针编排 + torch 兜底探针（上传远端运行后即删）
-│   ├── storage.py         #   SQLite 存储（servers/collections/gpu_records/bench_*）
+│   ├── storage.py         #   SQLite 存储（servers/collections/gpu_records/bench_*/sim_*）
 │   └── service.py         #   注册/采集/展示编排
+├── simulator/              # vLLM 模拟测试包（纯解析推演，不发请求）
+│   ├── gpu_specs.py        #   GPU 规格库（名称→显存/带宽/FLOPS/算力）
+│   ├── modelcfg.py         #   模型 config 解析（参数/层数/注意力结构/量化/KV/专家激活）
+│   ├── hf_fetch.py         #   模型来源：HF / ModelScope / 本地 config
+│   ├── versions.py         #   vLLM 版本库与引擎默认值（任意版本串 → 最近已知档）
+│   ├── hardware.py         #   硬件档案（采集器数据 → 模拟输入；自定义硬件 JSON）
+│   ├── predict.py          #   物理推演（decode 带宽瓶颈 / prefill 位置排队 / KV 池逐出）
+│   ├── calibrate.py        #   校准（11 因子按目标拟合/迁移；实测 bench 场景 → 落库）
+│   ├── service.py          #   run_simulation / build_model / calibrate_target
+│   └── report.py           #   文本报告 + SVG 曲线（模拟实线/实测虚线）
 ├── benchmark/             # vLLM 基准测试包（独立于 collector）
 │   ├── discovery.py       #   vLLM 实例发现 + 引擎档案（参数/版本/补丁）
 │   ├── matrix.py          #   场景矩阵（128k 共享前缀 × 新增前缀 2k/4.5k × 并发 8~128）
@@ -100,6 +112,8 @@ python webapp.py --port 5000        # 或在 cli 交互中输入 web
 - 服务器注册表 `servers`（别名、地址、端口、用户、状态、机器信息、最近采集时间）。
 - 密码认证的服务器：`register gpu8 --password`（交互输入，密码**不落盘**，collect 时同参传入）。
 - benchmark 记录在 `bench_runs` / `bench_cases` 表，每请求轨迹 JSONL 落 `data/bench/<run_id>/`。
+- 模拟记录在 `sim_runs` 表、校准因子在 `sim_calibrations` 表（目标键 = 硬件签名|模型签名|版本簇）；
+  模型 config 缓存落 `data/model_cache/<模型名>.json`（远端/docker 模型成功拉取时自动存）。
 
 ## Benchmark（benchmark/）
 
@@ -124,6 +138,46 @@ python cli.py bench-list / bench-show <runID> / bench-del <runID>
 `matrix.corpus_stats` 与各场景 `metrics.corpus`。
 每场景采集 TTFT / prefill 速度 / decode 速度三类曲线（平均 + p95，客户实测口径：含排队），
 Web 控制台「压测详情 → 曲线图」查看（SVG，零依赖）。
+
+## 模拟测试（simulator/）
+
+**不发请求**，用采集硬件数据 + 模型 config 解析推演该模型该机器的 benchmark 成绩：
+
+```powershell
+python cli.py sim gpu88 --model deployed:gpu88 --conc 4,8,16,32      # 目标机已部署模型
+python cli.py sim gpu88 --model Qwen/Qwen3-32B                       # HF/魔搭 repo
+python cli.py sim gpu8  --model /path/to/config.json --version 0.9.2 # 本地 config + 版本
+python cli.py sim-list / sim-show <simID> / sim-del <simID>
+python cli.py sim-calibrate gpu88                                    # 用实测 bench 校准因子
+```
+
+模型来源（`--model`）：HF/魔搭 repo id（如 `Qwen/Qwen3-32B`）· 本地 config.json 路径 ·
+`deployed:<别名>`（该机已部署模型，经 ssh 只读取 config；docker 内模型回退本地 config 缓存）·
+远端模型目录（如 `/models/Qwen4-35B-A3B-FP8`，需先选目标机）。
+vLLM 版本（`--version`）：任意串可选，已知档自动映射（0.5.4~0.11.2）+ dev/fork 标注。
+
+Web 控制台「vLLM 模拟测试」标签页：目标机下拉（含已部署模型与校准状态）+ 模型来源 +
+版本下拉/自由输入 + 工作负载 → 一键模拟 → 档案 / 场景+误差 / 曲线图（模拟实线、实测虚线）。
+API：`GET /api/sim[/<sid>|/targets|/versions]`、`POST /api/sim/run|/calibrate|/preview-model`。
+
+原理（decode 显存带宽瓶颈 + 逐序列 KV 全上下文 / prefill 位置排队 / 连续 batching /
+KV 块共享 + 池容量逐出 / 注意力二次项 / 校准迁移）详见 `docs/sim_principles.html`。
+
+### 校准与验证
+
+- 校准 = 用该机实测 bench 场景拟合 11 个经验因子（按「硬件签名|模型签名|版本簇」落库，
+  无实测时迁移同簇校准），5 次随机重启取最优；`sim-calibrate <别名>` 一键完成；
+- **held-out 验证**（node05 qwen4 tp=2：校准用 28 个稳态场景，验证用**新鲜 run**
+  B20261215111129945，held-out 语料 04.txt / prefix 157k，8 场景 c8~c64）：
+  - **c8（最常用档）全指标 ≤±12%，满足 ±10% 目标**：out −3.5~−7.8%、TTFT −11.6~+7.7%、
+    decode −0.4~+2.2%；
+  - c16/c32：decode ≤±15% ✓，out −5~−17%，TTFT +26~+73%（TTFT 过预测为主，out 误差是其后果）；
+  - c64：TTFT ≤±5% ✓，decode −3~+33%，out u4608 +8.7% ✓ / u2048 +54%（实测该场景有
+    stall 事件，TTFT p95 56.5s ≫ avg 12.2s）；
+- gpu88（GLM-5.3-Flash tp=8）：拟合误差 23.76%（MTP 接受率 run 间波动 ±15-25% 为主因），
+  u2048 各并发 out 误差 −12~−14%、decode c4/c8 ±12%；
+- **诚实原则**：误差表永远展示实测 spread；高并发（c64+）涉及 KV 池重逐出与 decode 错峰
+  耦合 + run 间 stall 事件，误差放大，报告如实标注。
 
 ## SSH 配置说明
 

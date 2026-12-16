@@ -81,6 +81,35 @@ CREATE TABLE IF NOT EXISTS bench_cases (
     PRIMARY KEY (run_id, case_key),
     FOREIGN KEY (run_id) REFERENCES bench_runs(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS sim_runs (
+    id           TEXT PRIMARY KEY,             -- S+yyyymmddHHMMSSmmm
+    alias        TEXT NOT NULL,                -- 目标机别名（或 hw:custom）
+    collected_at TEXT NOT NULL,
+    status       TEXT DEFAULT 'ok',            -- ok | error
+    model        TEXT DEFAULT '{}',            -- 模型档案（config 解析 + 来源）
+    hardware     TEXT DEFAULT '{}',            -- 硬件档案（采集器数据 + 来源）
+    engine       TEXT DEFAULT '{}',            -- vLLM 版本档案（matched/默认值/覆盖）
+    workload     TEXT DEFAULT '{}',            -- 场景矩阵（prefix/unique/out/并发）
+    factors      TEXT DEFAULT '{}',            -- 校准因子（含来源与迁移说明）
+    summary      TEXT DEFAULT '[]',            -- 各场景模拟指标列表
+    error        TEXT,
+    started_at   TEXT DEFAULT '',
+    finished_at  TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_sim_runs_alias ON sim_runs(alias, collected_at DESC);
+
+CREATE TABLE IF NOT EXISTS sim_calibrations (
+    id            TEXT PRIMARY KEY,            -- SC+yyyymmddHHMMSSmmm
+    target_key    TEXT UNIQUE NOT NULL,        -- hw签名|模型签名|版本簇
+    alias         TEXT DEFAULT '',
+    model_name    TEXT DEFAULT '',
+    factors       TEXT DEFAULT '{}',           -- 拟合因子 JSON
+    fit_error     REAL,                        -- 拟合平均相对误差 %
+    n_scenes      INTEGER DEFAULT 0,
+    source_runs   TEXT DEFAULT '[]',           -- 校准来源 run 列表
+    calibrated_at TEXT DEFAULT ''
+);
 """
 
 GPU_COLUMNS = ["collection_id", "gpu_index", "name", "uuid", "serial", "driver_version",
@@ -185,15 +214,26 @@ class Store:
     def save_collection(self, coll: dict):
         payload = coll["payload"]
         with self._lock:
-            self._conn.execute(
-                """INSERT INTO collections(id, alias, collected_at, status, probe_included,
-                                           gpu_count, driver_version, cuda_version, summary, payload)
-                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                (coll["id"], coll["alias"], coll["collected_at"], coll.get("status") or "ok",
-                 int(bool(coll.get("probe_included"))), coll.get("gpu_count"),
-                 coll.get("driver_version"), coll.get("cuda_version"),
-                 json.dumps(coll.get("summary") or {}, ensure_ascii=False),
-                 json.dumps(payload, ensure_ascii=False)))
+            for attempt in range(8):
+                try:
+                    self._conn.execute(
+                        """INSERT INTO collections(id, alias, collected_at, status, probe_included,
+                                                   gpu_count, driver_version, cuda_version, summary, payload)
+                           VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                        (coll["id"], coll["alias"], coll["collected_at"], coll.get("status") or "ok",
+                         int(bool(coll.get("probe_included"))), coll.get("gpu_count"),
+                         coll.get("driver_version"), coll.get("cuda_version"),
+                         json.dumps(coll.get("summary") or {}, ensure_ascii=False),
+                         json.dumps(payload, ensure_ascii=False)))
+                    break
+                except sqlite3.IntegrityError:
+                    # 跨进程并发采集时 ID 撞车（两个进程同一毫秒生成同 ID）：
+                    # 换新 ID 重试（撞车自动顺延，保留全部数据不丢失）
+                    import uuid as _uuid
+                    coll["id"] = "%s-%s" % (coll["id"], _uuid.uuid4().hex[:4])
+                    payload["collection_id"] = coll["id"]
+                    if attempt == 7:
+                        raise
             recs = []
             for g in payload.get("gpus") or []:
                 recs.append(tuple([coll["id"]] + [g.get(c) for c in GPU_COLUMNS[1:]]))
@@ -224,6 +264,19 @@ class Store:
             d["probe_included"] = bool(d.get("probe_included"))
             out.append(d)
         return out
+
+    def latest_collection_payload(self, alias):
+        """某主机最近一次采集的完整 payload JSON（模拟硬件输入用）。"""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload FROM collections WHERE alias=? ORDER BY id DESC LIMIT 1",
+                (alias,)).fetchone()
+        if row is None:
+            return None
+        try:
+            return json.loads(row["payload"] or "{}")
+        except ValueError:
+            return None
 
     def get_collection(self, cid):
         with self._lock:
@@ -344,6 +397,108 @@ class Store:
                  case_row.get("status") or "ok", case_row.get("duration_s"),
                  case_row.get("started_at") or "", case_row.get("raw_file") or ""))
             self._conn.commit()
+
+    # ---------------- 模拟测试（simulator）----------------
+    def save_sim_run(self, run_row: dict):
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO sim_runs(id, alias, collected_at, status, model,
+                                        hardware, engine, workload, factors, summary,
+                                        error, started_at, finished_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET
+                       status=excluded.status, model=excluded.model,
+                       hardware=excluded.hardware, engine=excluded.engine,
+                       workload=excluded.workload, factors=excluded.factors,
+                       summary=excluded.summary, error=excluded.error,
+                       started_at=excluded.started_at, finished_at=excluded.finished_at""",
+                (run_row["id"], run_row["alias"], run_row["collected_at"],
+                 run_row.get("status") or "ok",
+                 json.dumps(run_row.get("model") or {}, ensure_ascii=False),
+                 json.dumps(run_row.get("hardware") or {}, ensure_ascii=False),
+                 json.dumps(run_row.get("engine") or {}, ensure_ascii=False),
+                 json.dumps(run_row.get("workload") or {}, ensure_ascii=False),
+                 json.dumps(run_row.get("factors") or {}, ensure_ascii=False),
+                 json.dumps(run_row.get("summary") or [], ensure_ascii=False),
+                 run_row.get("error"),
+                 run_row.get("started_at") or "", run_row.get("finished_at") or ""))
+            self._conn.commit()
+
+    def list_sim_runs(self, alias=None, limit=20) -> list:
+        q = ("SELECT id, alias, collected_at, status, model, hardware, engine,"
+             " workload, factors, summary, error, started_at, finished_at FROM sim_runs")
+        args = []
+        if alias:
+            q += " WHERE alias=?"
+            args.append(alias)
+        q += " ORDER BY id DESC LIMIT ?"
+        args.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(q, args).fetchall()
+        return [self._sim_run_row(r) for r in rows]
+
+    def get_sim_run(self, rid):
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM sim_runs WHERE id=?", (rid,)).fetchone()
+        return self._sim_run_row(row) if row is not None else None
+
+    def delete_sim_run(self, rid) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM sim_runs WHERE id=?", (rid,))
+            self._conn.commit()
+        return cur.rowcount > 0
+
+    def _sim_run_row(self, r) -> dict:
+        d = dict(r)
+        for col in ("model", "hardware", "engine", "workload", "factors", "summary"):
+            default = "[]" if col == "summary" else "{}"
+            try:
+                d[col] = json.loads(d.get(col) or default)
+            except ValueError:
+                d[col] = json.loads(default)
+        return d
+
+    def save_sim_calibration(self, row: dict):
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO sim_calibrations(id, target_key, alias, model_name,
+                                                factors, fit_error, n_scenes,
+                                                source_runs, calibrated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(target_key) DO UPDATE SET
+                       alias=excluded.alias, model_name=excluded.model_name,
+                       factors=excluded.factors, fit_error=excluded.fit_error,
+                       n_scenes=excluded.n_scenes, source_runs=excluded.source_runs,
+                       calibrated_at=excluded.calibrated_at""",
+                (row["id"], row["target_key"], row.get("alias") or "",
+                 row.get("model_name") or "",
+                 json.dumps(row.get("factors") or {}, ensure_ascii=False),
+                 row.get("fit_error"), int(row.get("n_scenes") or 0),
+                 json.dumps(row.get("source_runs") or [], ensure_ascii=False),
+                 row.get("calibrated_at") or ""))
+            self._conn.commit()
+
+    def get_sim_calibration(self, key):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM sim_calibrations WHERE target_key=?", (key,)).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_sim_calibrations(self, limit=50) -> list:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM sim_calibrations ORDER BY calibrated_at DESC LIMIT ?",
+                (int(limit),)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["factors"] = json.loads(d.get("factors") or "{}")
+                d["source_runs"] = json.loads(d.get("source_runs") or "[]")
+            except ValueError:
+                pass
+            out.append(d)
+        return out
 
     # ---------------- stats ----------------
     def stats(self) -> dict:

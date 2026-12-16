@@ -27,12 +27,15 @@ except Exception:
 from flask import Flask, jsonify, render_template, request, Response  # noqa: E402
 
 from collector.service import CollectorService  # noqa: E402
+from simulator.service import SimulatorService  # noqa: E402
 
 app = Flask("infer_sota_web",
             template_folder=os.path.join(BASE_DIR, "templates"),
             static_folder=None)
 svc = CollectorService()
 svc.sync_from_config()   # 启动即从 config/ssh_config 自动补齐注册
+sim_svc = SimulatorService(collector_service=svc)
+SIM_JOBS = {}            # sid/任务名 → {alias, status, log, error, started_at}
 
 
 @app.context_processor
@@ -251,6 +254,242 @@ def api_bench_run():
 def run_web(port=5000):
     print("Web 控制台地址: http://127.0.0.1:%d （Ctrl+C 退出）" % port)
     app.run(host="127.0.0.1", port=port, debug=False)
+
+
+# ---------------- 模拟测试（simulator） ----------------
+@app.get("/api/sim")
+def api_sim_list():
+    alias = request.args.get("alias") or None
+    limit = request.args.get("limit", default=30, type=int)
+    runs = svc.store.list_sim_runs(alias=alias, limit=limit)
+    cals = svc.store.list_sim_calibrations()
+    return jsonify({"ok": True, "runs": runs,
+                    "calibrations": [{"target_key": c.get("target_key"),
+                                      "alias": c.get("alias"),
+                                      "model_name": c.get("model_name"),
+                                      "fit_error": c.get("fit_error"),
+                                      "n_scenes": c.get("n_scenes"),
+                                      "calibrated_at": c.get("calibrated_at")}
+                                     for c in cals],
+                    "jobs": {k: _sim_job_view(j) for k, j in SIM_JOBS.items()}})
+
+
+def _sim_job_view(j):
+    return {"alias": j["alias"], "status": j["status"], "error": j.get("error"),
+            "started_at": j.get("started_at"), "log_tail": j["log"][-14:],
+            "n_lines": len(j["log"])}
+
+
+@app.get("/api/sim/<sid>")
+def api_sim_detail(sid):
+    run = svc.store.get_sim_run(sid)
+    if run is None:
+        return jsonify({"ok": False, "error": "模拟记录不存在: %s" % sid}), 404
+    job = SIM_JOBS.get(sid)
+    if job:
+        run["job"] = _sim_job_view(job)
+    return jsonify({"ok": True, "run": run})
+
+
+@app.get("/api/sim/<sid>/chart/<metric>")
+def api_sim_chart(sid, metric):
+    """模拟 vs 实测曲线 SVG：metric ∈ ttft/prefill/decode。"""
+    from simulator import report as sim_report
+    if metric not in sim_report.METRICS:
+        return jsonify({"ok": False, "error": "未知指标（ttft/prefill/decode）"}), 400
+    run = svc.store.get_sim_run(sid)
+    if run is None:
+        return jsonify({"ok": False, "error": "模拟记录不存在: %s" % sid}), 404
+    measured = None
+    alias = run.get("alias")
+    if alias:
+        samples = None
+        try:
+            from simulator import calibrate as sim_calib
+            model_name = (run.get("model") or {}).get("name")
+            samples = sim_calib.load_measured_scenes(svc.store, alias,
+                                                     model_name=model_name, log=None,
+                                                     steady_state=False)
+        except Exception:
+            samples = None
+        if samples:
+            measured = {s["case_key"]: s["measured"] for s in samples}
+    meta = sim_report.METRICS[metric]
+    title = "%s 模拟 · %s（%s）— 横轴：并发 N（实线=模拟，虚线=实测）" % (
+        run.get("id"), meta["label"], meta["unit"])
+    svg = sim_report.chart_svg(run.get("summary") or [], measured, metric=metric)
+    return Response(svg, mimetype="image/svg+xml")
+
+
+@app.post("/api/sim/<sid>/delete")
+def api_sim_delete(sid):
+    ok = svc.store.delete_sim_run(sid)
+    return jsonify({"ok": ok, "error": None if ok else "记录不存在: %s" % sid})
+
+
+@app.get("/api/sim/targets")
+def api_sim_targets():
+    """可校准/可模拟目标列表：注册主机 + 采集状态 + 已部署模型 + 校准状态。"""
+    servers = svc.store.list_servers()
+    cals = svc.store.list_sim_calibrations()
+    cal_by_alias = {}
+    for c in cals:
+        cal_by_alias.setdefault(c.get("alias") or "", []).append(c)
+    out = []
+    for s in servers:
+        alias = s.get("alias")
+        if not alias or alias == "localhost":
+            continue
+        has_coll = bool(svc.store.latest_collection_payload(alias))
+        dep = None
+        try:
+            dep = sim_svc.deployed_model_source(alias)
+        except Exception:
+            dep = None
+        cals_a = cal_by_alias.get(alias) or []
+        out.append({
+            "alias": alias, "host": s.get("hostname"), "mode": s.get("mode"),
+            "status": s.get("status"), "has_collection": has_coll,
+            "deployed_model": (dep or {}).get("model"),
+            "deployed_from": (dep or {}).get("from_run"),
+            "calibrations": [{"target_key": c.get("target_key"),
+                              "model_name": c.get("model_name"),
+                              "fit_error": c.get("fit_error"),
+                              "n_scenes": c.get("n_scenes"),
+                              "calibrated_at": c.get("calibrated_at")}
+                             for c in cals_a],
+        })
+    return jsonify({"ok": True, "targets": out})
+
+
+@app.post("/api/sim/preview-model")
+def api_sim_preview_model():
+    """HF/魔搭 repo / 本地 config / 远端模型目录 → 模型档案预览（不入库）。"""
+    data = request.get_json(silent=True) or {}
+    src = (data.get("source") or "").strip()
+    alias = (data.get("alias") or "").strip() or None
+    if not src:
+        return jsonify({"ok": False, "error": "缺少模型来源（repo id / config 路径 / deployed:别名）"})
+    try:
+        mp = sim_svc.build_model(src, alias=alias, log=lambda *a: None)
+        return jsonify({"ok": True, "model": {
+            "name": mp.get("name"), "arch": mp.get("arch"),
+            "quant": mp.get("quant"), "attention_kind": mp.get("attention_kind"),
+            "params_total_b": round((mp.get("params_total") or 0) / 1e9, 2),
+            "weights_gb": round(mp.get("weights_gb") or 0, 1),
+            "kv_bytes_per_token": mp.get("kv_bytes_per_token"),
+            "state_bytes_per_seq": mp.get("state_bytes_per_seq"),
+            "num_layers": mp.get("num_layers"),
+            "n_full_layers": mp.get("n_full_layers"),
+            "source": mp.get("source"),
+            "max_conc_hint": min(1024, max(1, int(3e9 / max(1.0, (mp.get("weights_gb") or 1))))),
+        }})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
+
+
+@app.get("/api/sim/versions")
+def api_sim_versions():
+    """vLLM 版本档案目录（版本下拉用：id/调度器/max_num_seqs）。"""
+    from simulator.versions import KNOWN_VERSIONS
+    items = [{"id": vid, "label": "vLLM " + vid, "scheduler": p["scheduler"],
+              "max_num_seqs": p["max_num_seqs"], "dev": False}
+             for vid, p in sorted(KNOWN_VERSIONS.items())]
+    return jsonify({"ok": True, "versions": items})
+
+
+@app.post("/api/sim/run")
+def api_sim_run():
+    """一键模拟运行（后台线程）：全部输入 → 模拟 benchmark 成绩 → 落库。"""
+    data = request.get_json(silent=True) or {}
+    alias = (data.get("alias") or "").strip() or None
+    custom_hw = data.get("custom_hw") or None
+    model_source = (data.get("model_source") or "").strip() or None
+    vllm_version = (data.get("vllm_version") or "").strip() or None
+    if not model_source:
+        return jsonify({"ok": False, "error": "缺少模型来源"})
+    if not alias and not custom_hw:
+        return jsonify({"ok": False, "error": "缺少目标机（或自定义硬件 JSON）"})
+    workload = {}
+    if data.get("prefix"):
+        workload["prefix_tokens"] = int(data["prefix"])
+    if data.get("unique"):
+        workload["unique_tokens"] = _int_list(data.get("unique")) or None
+    if data.get("conc"):
+        workload["conc"] = _int_list(data.get("conc")) or None
+    if data.get("out_div"):
+        workload["out_div"] = int(data["out_div"])
+    if data.get("num"):
+        workload["num"] = int(data["num"])
+    if data.get("sched"):
+        workload["sched"] = True    # 分层推演：确定性 vLLM 调度模拟 + 工程因子
+    use_calibration = bool(data.get("use_calibration", True))
+    auto_calibrate = bool(data.get("auto_calibrate", True))
+
+    tag = "sim-" + time.strftime("%Y%m%d%H%M%S")
+    job = {"alias": alias or "hw:custom", "status": "running", "log": [],
+           "error": None, "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    SIM_JOBS[tag] = job
+
+    def log(msg):
+        job["log"].append(time.strftime("[%H:%M:%S] ") + str(msg))
+        if len(job["log"]) > 500:
+            del job["log"][:250]
+
+    def worker():
+        try:
+            row = sim_svc.run_simulation(alias=alias, custom_hw=custom_hw,
+                                         model_source=model_source,
+                                         vllm_version=vllm_version, workload=workload,
+                                         auto_calibrate=auto_calibrate,
+                                         use_calibration=use_calibration,
+                                         log=log, store=svc.store)
+            job["status"] = "ok"
+            job["sid"] = row["id"]
+        except Exception as e:
+            job["status"] = "error"
+            job["error"] = str(e)
+            log("✗ 失败: %s" % e)
+
+    threading.Thread(target=worker, name=tag, daemon=True).start()
+    return jsonify({"ok": True, "tag": tag})
+
+
+@app.post("/api/sim/calibrate")
+def api_sim_calibrate():
+    """按目标校准（后台线程）：实测 bench 场景 → 拟合因子 → 落库。"""
+    data = request.get_json(silent=True) or {}
+    alias = (data.get("alias") or "").strip()
+    model_name = (data.get("model_name") or "").strip() or None
+    vllm_version = (data.get("vllm_version") or "").strip() or None
+    if not alias:
+        return jsonify({"ok": False, "error": "缺少目标机别名"})
+    tag = "cal-" + time.strftime("%Y%m%d%H%M%S")
+    job = {"alias": alias, "status": "running", "log": [],
+           "error": None, "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    SIM_JOBS[tag] = job
+
+    def log(msg):
+        job["log"].append(time.strftime("[%H:%M:%S] ") + str(msg))
+        if len(job["log"]) > 500:
+            del job["log"][:250]
+
+    def worker():
+        try:
+            r = sim_svc.calibrate_target(alias, model_name=model_name,
+                                         vllm_version=vllm_version, log=log,
+                                         store=svc.store)
+            job["status"] = "ok"
+            job["key"] = r["key"]
+            log("✓ 校准完成 %s（拟合误差 %s%%，%s 个场景）" % (
+                r["key"], r["fit_error"], r["n_scenes"]))
+        except Exception as e:
+            job["status"] = "error"
+            job["error"] = str(e)
+            log("✗ 失败: %s" % e)
+
+    threading.Thread(target=worker, name=tag, daemon=True).start()
+    return jsonify({"ok": True, "tag": tag})
 
 
 if __name__ == "__main__":

@@ -6,317 +6,520 @@
 <title>infer-sota · GPU 采集控制台</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect x='1' y='1' width='22' height='22' rx='6' fill='%233b82f6'/><path d='M13.5 4 7 13.5h4L10 20l6.5-9.5h-4L13.5 4z' fill='white'/></svg>">
 <style>
-  :root {
-    --bg:#f2f5fa; --panel:#ffffff; --panel2:#f7f9fd;
-    --line:#e3e9f2; --line2:#c8d3e4;
-    --txt:#1a2438; --dim:#5c6b8a; --faint:#8b98b4;
-    --acc:#2563eb; --acc2:#0e7490; --ok:#059669; --warn:#d97706; --err:#e11d48;
-    --mono:"Cascadia Code",Consolas,"JetBrains Mono",monospace;
-    --rad:14px;
-  }
-  * { box-sizing:border-box; }
-  html,body { margin:0; background:
-      radial-gradient(1100px 480px at 88% -12%, rgba(14,116,144,.06), transparent 60%),
-      radial-gradient(900px 420px at -8% -4%, rgba(37,99,235,.07), transparent 55%),
-      var(--bg);
-      color:var(--txt); font:14px/1.65 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif; }
-  ::selection { background:rgba(37,99,235,.18); }
-  ::-webkit-scrollbar { width:9px; height:9px; }
-  ::-webkit-scrollbar-thumb { background:#ccd6e6; border-radius:9px; border:2px solid transparent; background-clip:content-box; }
-  ::-webkit-scrollbar-thumb:hover { background:#b3c1d8; background-clip:content-box; }
-  ::-webkit-scrollbar-track { background:transparent; }
+/* ═══════════════════════════════════════════════════════════
+   infer-sota 控制台 · 设计系统
+   浅色 / 深色双主题（[data-theme]），CSS 变量驱动
+   ═══════════════════════════════════════════════════════════ */
+:root {
+  color-scheme: light;
+  --bg: #f3f5fa;
+  --glow-a: rgba(59, 130, 246, .07);
+  --glow-b: rgba(14, 116, 144, .06);
+  --panel: #ffffff;
+  --panel2: #f7f9fd;
+  --panel3: #edf1f8;
+  --line: #e4e9f2;
+  --line2: #c9d3e4;
+  --txt: #182338;
+  --dim: #5b6b88;
+  --faint: #8c99b5;
+  --code: #3b4a66;
+  --acc: #2563eb;
+  --acc-strong: #1d4ed8;
+  --acc-soft: rgba(37, 99, 235, .10);
+  --acc-soft2: rgba(37, 99, 235, .18);
+  --acc2: #0e7490;
+  --ok: #059669;   --ok-soft: rgba(5, 150, 105, .11);
+  --warn: #d97706; --warn-soft: rgba(217, 119, 6, .12);
+  --err: #e11d48;  --err-soft: rgba(225, 29, 72, .09);
+  --dim-soft: rgba(92, 107, 138, .10);
+  --topbar-bg: rgba(255, 255, 255, .86);
+  --nav-bg: rgba(255, 255, 255, .94);
+  --btn-bg: #eef2f9;
+  --btn-bg-hover: #e2e9f5;
+  --track: #e3e9f3;
+  --zebra: rgba(24, 35, 56, .022);
+  --row-hover: rgba(37, 99, 235, .055);
+  --scroll: #ccd6e6;
+  --scroll-hover: #b3c1d8;
+  --modal-back: rgba(15, 23, 42, .38);
+  --shadow-sm: 0 1px 2px rgba(23, 37, 84, .04), 0 2px 10px rgba(23, 37, 84, .05);
+  --shadow-md: 0 6px 24px rgba(23, 37, 84, .08);
+  --shadow-lg: 0 18px 50px rgba(15, 23, 42, .18);
+  --ring: 0 0 0 3px rgba(37, 99, 235, .16);
+  --mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  --rad: 14px;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0d1422;
+  --glow-a: rgba(59, 130, 246, .10);
+  --glow-b: rgba(34, 211, 238, .06);
+  --panel: #151d2e;
+  --panel2: #1a2338;
+  --panel3: #222d49;
+  --line: #26314c;
+  --line2: #3a4a70;
+  --txt: #e7ecf6;
+  --dim: #a0adc6;
+  --faint: #6d7b99;
+  --code: #c3cde0;
+  --acc: #60a5fa;
+  --acc-strong: #93c5fd;
+  --acc-soft: rgba(96, 165, 250, .14);
+  --acc-soft2: rgba(96, 165, 250, .24);
+  --acc2: #22d3ee;
+  --ok: #34d399;   --ok-soft: rgba(52, 211, 153, .14);
+  --warn: #fbbf24; --warn-soft: rgba(251, 191, 36, .13);
+  --err: #fb7185;  --err-soft: rgba(251, 113, 133, .14);
+  --dim-soft: rgba(160, 173, 198, .12);
+  --topbar-bg: rgba(13, 20, 34, .84);
+  --nav-bg: rgba(21, 29, 46, .94);
+  --btn-bg: #232e4a;
+  --btn-bg-hover: #2a3757;
+  --track: #26314e;
+  --zebra: rgba(255, 255, 255, .028);
+  --row-hover: rgba(96, 165, 250, .08);
+  --scroll: #2c3a5c;
+  --scroll-hover: #3a4b74;
+  --modal-back: rgba(4, 8, 16, .62);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .30), 0 2px 10px rgba(0, 0, 0, .25);
+  --shadow-md: 0 8px 28px rgba(0, 0, 0, .38);
+  --shadow-lg: 0 24px 60px rgba(0, 0, 0, .55);
+  --ring: 0 0 0 3px rgba(96, 165, 250, .22);
+}
 
-  /* ── 顶栏 ─────────────────────────────── */
-  .topbar { position:sticky; top:0; z-index:50; display:flex; align-items:center; gap:14px;
-      padding:12px 26px; background:rgba(255,255,255,.85); backdrop-filter:blur(12px);
-      border-bottom:1px solid var(--line); }
-  .brand { display:flex; align-items:center; gap:11px; }
-  .logo { width:33px; height:33px; border-radius:10px; display:grid; place-items:center; flex:none;
-      background:linear-gradient(135deg,#3b82f6,#0891b2);
-      box-shadow:0 4px 14px rgba(37,99,235,.3); }
-  .logo svg { width:18px; height:18px; color:#fff; }
-  .brand b { font-size:15.5px; letter-spacing:.2px; }
-  .brand small { display:block; color:var(--dim); font-size:11.5px; font-weight:400; line-height:1.3; }
-  .top-right { margin-left:auto; display:flex; align-items:center; gap:10px; }
-  .dbchip { font-size:12px; color:var(--dim); background:var(--panel);
-      border:1px solid var(--line); padding:5px 13px; border-radius:999px;
-      max-width:44vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-      display:inline-flex; align-items:center; gap:7px; }
-  .dbchip svg { width:13px; height:13px; color:var(--faint); flex:none; }
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background:
+    radial-gradient(1100px 480px at 88% -12%, var(--glow-b), transparent 60%),
+    radial-gradient(900px 420px at -8% -4%, var(--glow-a), transparent 55%),
+    var(--bg);
+  background-attachment: fixed;
+  color: var(--txt);
+  font: 14px/1.65 "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+body, .topbar, .mainnav, .card, .stat, .tbl-wrap, input, select, .btn, .dbchip,
+.kv-card, .gpu-card, .probe-card, .modal, .confirm, .toast, .fact, .topo-chip {
+  transition: background-color .18s ease, border-color .18s ease, color .18s ease, box-shadow .18s ease;
+}
+::selection { background: var(--acc-soft2); }
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 9px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--scroll-hover); background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }
+:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; border-radius: 6px; }
 
-  main { max-width:1240px; margin:0 auto; padding:22px 26px 90px; }
+/* ── 顶栏 ─────────────────────────────────────────── */
+.topbar { position: sticky; top: 0; z-index: 50; display: flex; align-items: center; gap: 14px;
+  padding: 11px 22px; background: var(--topbar-bg); backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.logo { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; flex: none;
+  background: linear-gradient(135deg, #3b82f6, #0891b2);
+  box-shadow: 0 4px 14px rgba(37, 99, 235, .32); }
+.logo svg { width: 18px; height: 18px; color: #fff; }
+.brand b { font-size: 15.5px; letter-spacing: .2px; }
+.brand small { display: block; color: var(--dim); font-size: 11.5px; font-weight: 400; line-height: 1.3; }
+.top-right { margin-left: auto; display: flex; align-items: center; gap: 9px; }
+.icon-btn { width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--panel); color: var(--dim); display: grid; place-items: center; cursor: pointer;
+  transition: .15s; flex: none; }
+.icon-btn:hover { color: var(--txt); border-color: var(--line2); background: var(--panel2); }
+.icon-btn svg { width: 16px; height: 16px; }
+.ic-moon { display: none; }
+[data-theme="dark"] .ic-sun { display: none; }
+[data-theme="dark"] .ic-moon { display: block; }
+.dbchip { font-size: 12px; color: var(--dim); background: var(--panel);
+  border: 1px solid var(--line); padding: 6px 13px; border-radius: 999px;
+  max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 7px; }
+.dbchip svg { width: 13px; height: 13px; color: var(--faint); flex: none; }
 
-  /* ── 统计卡 ───────────────────────────── */
-  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:14px; margin-bottom:20px; }
-  .stat { position:relative; display:flex; align-items:center; gap:14px;
-      background:linear-gradient(180deg,#ffffff,#fbfcfe); border:1px solid var(--line);
-      border-radius:var(--rad); padding:16px 18px; overflow:hidden;
-      transition:transform .18s, border-color .18s, box-shadow .18s; }
-  .stat::before { content:""; position:absolute; left:0; top:0; bottom:0; width:3px;
-      background:var(--sc,var(--acc)); }
-  .stat:hover { transform:translateY(-2px); border-color:var(--line2);
-      box-shadow:0 12px 28px rgba(23,37,84,.1); }
-  .stat-ico { width:42px; height:42px; border-radius:12px; display:grid; place-items:center;
-      background:var(--scb,rgba(37,99,235,.1)); color:var(--sc,var(--acc)); flex:none; }
-  .stat-ico svg { width:20px; height:20px; }
-  .stat .num { font-size:25px; font-weight:700; letter-spacing:.3px; line-height:1.2;
-      font-variant-numeric:tabular-nums; }
-  .stat .num.txt { font-size:14px; font-weight:600; }
-  .stat .lbl { color:var(--dim); font-size:12px; margin-top:2px; }
+main { max-width: 1400px; margin: 0 28px 0 254px; padding: 20px 0 90px; }
 
-  /* ── 卡片 ─────────────────────────────── */
-  .card { background:#fff; border:1px solid var(--line); border-radius:16px;
-      padding:20px 22px; margin-bottom:18px; box-shadow:0 6px 24px rgba(23,37,84,.06); }
-  .card-head { display:flex; align-items:center; gap:12px; margin-bottom:16px; flex-wrap:wrap; }
-  .card-head h2 { font-size:15px; margin:0; display:flex; align-items:center; gap:9px; }
-  .card-head h2 svg { width:17px; height:17px; color:var(--acc2); }
-  .card-head .sub { color:var(--faint); font-size:12px; }
-  .spacer { flex:1; }
+/* ── 侧边导航 ─────────────────────────────────────── */
+.mainnav { position: fixed; left: 14px; top: 72px; bottom: 14px; width: 222px; z-index: 40;
+  display: flex; flex-direction: column; gap: 2px; align-items: stretch;
+  background: var(--nav-bg); backdrop-filter: blur(14px);
+  border: 1px solid var(--line); border-radius: 16px; padding: 10px;
+  box-shadow: var(--shadow-md); overflow: auto; }
+.nav-group { font-size: 10.5px; font-weight: 700; color: var(--faint);
+  letter-spacing: 1.5px; padding: 13px 10px 5px; user-select: none; }
+.nav-group:first-child { padding-top: 4px; }
+.mainnav button { cursor: pointer; border: none; background: transparent; color: var(--dim);
+  border-radius: 10px; padding: 9px 11px; font-size: 13px; font-family: inherit; text-align: left;
+  display: flex; align-items: center; gap: 9px; transition: .15s; flex: none; width: 100%; }
+.mainnav button svg { width: 15px; height: 15px; color: var(--faint); transition: .15s; flex: none; }
+.mainnav button:hover { color: var(--txt); background: var(--acc-soft); }
+.mainnav button.active { color: var(--acc-strong); font-weight: 600;
+  background: linear-gradient(135deg, var(--acc-soft2), rgba(8, 145, 178, .10));
+  box-shadow: inset 0 0 0 1px var(--acc-soft2); }
+.mainnav button.active svg { color: var(--acc); }
+.nav-txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-badge { margin-left: auto; font-size: 10.5px; font-weight: 700; min-width: 20px; height: 19px;
+  padding: 0 6px; border-radius: 999px; display: grid; place-items: center;
+  background: var(--panel3); color: var(--dim); font-variant-numeric: tabular-nums; }
+.nav-badge:empty, .nav-badge[data-zero] { display: none; }
+.mainnav button.active .nav-badge { background: var(--panel); color: var(--acc-strong);
+  box-shadow: inset 0 0 0 1px var(--acc-soft2); }
+.mainnav .side-cap { margin-top: auto; padding: 10px 6px 2px; color: var(--faint);
+  font-size: 11px; line-height: 1.5; text-align: center; border-top: 1px dashed var(--line); }
 
-  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:12px; }
-  input,select { background:#fff; color:var(--txt); border:1px solid var(--line2);
-      border-radius:9px; padding:8px 12px; font-size:13px; font-family:inherit;
-      transition:border-color .15s, box-shadow .15s; }
-  input:focus,select:focus { outline:none; border-color:var(--acc);
-      box-shadow:0 0 0 3px rgba(37,99,235,.14); }
-  input::placeholder { color:var(--faint); }
-  select { cursor:pointer; }
+/* 窄屏回退：横向 sticky tab 条 */
+@media (max-width: 920px) {
+  .mainnav { position: sticky; top: 66px; left: auto; bottom: auto; width: auto; overflow: visible;
+    flex-direction: row; align-items: center; flex-wrap: wrap; gap: 4px;
+    border-radius: 12px; padding: 5px; margin-bottom: 18px; }
+  .mainnav button { width: auto; display: inline-flex; padding: 7px 13px; }
+  .nav-group { padding: 0 6px; }
+  .mainnav .side-cap { display: none; }
+  main { margin: 0 auto; }
+}
 
-  .btn { cursor:pointer; border-radius:9px; border:1px solid var(--line2); color:var(--txt);
-      background:#eef2f9; padding:8px 16px; font-size:13px; font-family:inherit;
-      display:inline-flex; align-items:center; gap:7px; transition:.15s; }
-  .btn:hover { background:#e3eaf6; border-color:#9fb3d4; }
-  .btn:active { transform:translateY(1px); }
-  .btn.primary { background:linear-gradient(135deg,#3b82f6,#2563eb); border-color:transparent;
-      color:#fff; font-weight:600; box-shadow:0 4px 14px rgba(37,99,235,.28); }
-  .btn.primary:hover { filter:brightness(1.08); }
-  .btn.ghost { background:transparent; }
-  .btn.mini { padding:4px 11px; font-size:12px; border-radius:7px; }
-  .btn.danger { background:linear-gradient(135deg,#f43f5e,#e11d48); border-color:transparent; color:#fff; }
-  .btn.danger-ghost { background:transparent; border-color:transparent; color:var(--dim); }
-  .btn.danger-ghost:hover { color:var(--err); background:rgba(225,29,72,.06); }
-  .btn.x { background:transparent; border:none; color:var(--dim); font-size:16px; padding:4px 9px; }
-  .btn.x:hover { color:var(--txt); }
-  .btn:disabled { opacity:.55; cursor:not-allowed; filter:none; transform:none; }
-  .btn svg { width:14px; height:14px; }
+/* ── 统计卡 ───────────────────────────────────────── */
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(196px, 1fr)); gap: 13px;
+  margin-bottom: 22px; }
+.stat { position: relative; display: flex; align-items: center; gap: 13px;
+  background: linear-gradient(180deg, var(--panel), var(--panel2)); border: 1px solid var(--line);
+  border-radius: var(--rad); padding: 14px 16px; overflow: hidden;
+  transition: transform .18s, border-color .18s, box-shadow .18s; }
+.stat::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--sc, var(--acc)); }
+.stat:hover { transform: translateY(-2px); border-color: var(--line2); box-shadow: var(--shadow-md); }
+.stat-ico { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center;
+  background: var(--scb, var(--acc-soft)); color: var(--sc, var(--acc)); flex: none; }
+.stat-ico svg { width: 19px; height: 19px; }
+.stat .num { font-size: 24px; font-weight: 700; letter-spacing: .3px; line-height: 1.2;
+  font-variant-numeric: tabular-nums; }
+.stat .num.txt { font-size: 13.5px; font-weight: 600; }
+.stat .lbl { color: var(--dim); font-size: 11.5px; margin-top: 2px; }
 
-  /* 开关 */
-  .switch { display:inline-flex; align-items:center; gap:10px; cursor:pointer; user-select:none; }
-  .switch input { display:none; }
-  .switch .track { width:37px; height:21px; border-radius:999px; background:#dde5f0;
-      border:1px solid var(--line2); position:relative; transition:.2s; flex:none; }
-  .switch .track::after { content:""; position:absolute; left:2px; top:2.5px; width:14px; height:14px;
-      border-radius:50%; background:#8b98b4; transition:.2s; }
-  .switch input:checked + .track { background:linear-gradient(135deg,#2563eb,#0891b2);
-      border-color:transparent; }
-  .switch input:checked + .track::after { left:19px; background:#fff; }
-  .switch-txt { display:flex; flex-direction:column; line-height:1.35; }
-  .switch-txt b { font-size:13px; font-weight:600; }
-  .switch-txt small { color:var(--faint); font-size:11px; }
+/* ── 页面头 ───────────────────────────────────────── */
+.page { animation: fadeUp .28s ease; }
+@keyframes fadeUp { from { opacity: 0; transform: translateY(7px); } }
+.page-head { display: flex; align-items: flex-start; gap: 13px; margin: 2px 0 16px; }
+.ph-ico { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
+  flex: none; background: var(--pib, var(--acc-soft)); color: var(--pi, var(--acc));
+  box-shadow: inset 0 0 0 1px var(--line); }
+.ph-ico svg { width: 21px; height: 21px; }
+.ph-txt { min-width: 0; }
+.ph-txt h1 { font-size: 18px; margin: 0; letter-spacing: .2px; line-height: 1.35; }
+.ph-txt p { margin: 3px 0 0; color: var(--dim); font-size: 12.5px; max-width: 78ch; }
+.ph-act { margin-left: auto; display: flex; gap: 9px; align-items: center; flex-wrap: wrap;
+  flex: none; padding-top: 3px; }
+@media (max-width: 640px) {
+  .page-head { flex-wrap: wrap; }
+  .ph-act { margin-left: 55px; padding-top: 0; }
+}
 
-  .alias-line { color:var(--faint); font-size:12px; margin:-2px 0 12px; }
-  .alias-chip { cursor:pointer; display:inline-block; background:rgba(37,99,235,.07);
-      border:1px solid rgba(37,99,235,.25); color:var(--acc); border-radius:7px;
-      padding:1px 9px; font-size:12px; margin:2px 4px 2px 0; font-family:var(--mono); transition:.15s; }
-  .alias-chip:hover { background:rgba(37,99,235,.14); }
-  .status { font-size:13px; min-height:20px; color:var(--dim); }
-  .status.ok { color:var(--ok); } .status.err { color:var(--err); } .status.run { color:var(--acc2); }
-  .muted { color:var(--dim); } .faint { color:var(--faint); }
+/* ── 卡片 ─────────────────────────────────────────── */
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
+  padding: 19px 21px; margin-bottom: 18px; box-shadow: var(--shadow-sm); }
+.card-head { display: flex; align-items: center; gap: 12px; margin-bottom: 15px; flex-wrap: wrap; }
+.card-head h2 { font-size: 14.5px; margin: 0; display: flex; align-items: center; gap: 9px; }
+.card-head h2 svg { width: 16px; height: 16px; color: var(--acc2); }
+.card-head .sub { color: var(--faint); font-size: 12px; }
+.spacer { flex: 1; }
 
-  /* ── 表格 ─────────────────────────────── */
-  .tbl-wrap { border:1px solid var(--line); border-radius:12px; overflow:auto; max-height:440px;
-      background:#fff; }
-  table { width:100%; border-collapse:separate; border-spacing:0; font-size:13px; }
-  th { color:var(--faint); font-weight:600; font-size:11px; text-transform:uppercase;
-      letter-spacing:.6px; background:#f6f8fc; position:sticky; top:0; z-index:2;
-      padding:9px 14px; text-align:left; white-space:nowrap; border-bottom:1px solid var(--line); }
-  td { padding:9px 14px; border-bottom:1px solid #edf1f8; white-space:nowrap;
-      vertical-align:middle; }
-  tbody tr:last-child td { border-bottom:none; }
-  tbody tr { transition:background .12s; }
-  tbody tr:hover td { background:rgba(37,99,235,.045); }
-  td.wrap { white-space:normal; }
-  .mono,.idlink { font-family:var(--mono); font-size:12.5px; }
-  .idlink { color:var(--acc); }
-  .idlink:hover { text-decoration:underline; }
-  .ops { display:flex; gap:6px; align-items:center; }
-  .empty { color:var(--faint); text-align:center; padding:28px 0 !important; white-space:normal; }
-  .empty svg { display:block; margin:0 auto 8px; width:28px; height:28px; opacity:.45; }
-  .sys-cell { line-height:1.5; font-size:12.5px; }
-  .sys-cell .l2 { color:var(--faint); font-size:11.5px; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
 
-  .tag { display:inline-flex; align-items:center; gap:6px; padding:2px 10px;
-      border-radius:999px; font-size:12px; line-height:1.5; white-space:nowrap; }
-  .tag .dot { width:6px; height:6px; border-radius:50%; background:currentColor; flex:none; }
-  .tag.online,.tag.ok { background:rgba(5,150,105,.1); color:var(--ok); }
-  .tag.offline,.tag.error { background:rgba(225,29,72,.09); color:var(--err); }
-  .tag.partial { background:rgba(217,119,6,.11); color:var(--warn); }
-  .tag.unknown { background:rgba(92,107,138,.1); color:var(--dim); }
-  .tag.mode { background:rgba(37,99,235,.08); color:var(--acc); font-family:var(--mono); font-size:11px; }
-  @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:.3; } }
-  .tag.online .dot { animation:pulse 1.8s ease-in-out infinite; }
+/* ── 表单 ─────────────────────────────────────────── */
+input, select { background: var(--panel); color: var(--txt); border: 1px solid var(--line2);
+  border-radius: 9px; padding: 8px 12px; font-size: 13px; font-family: inherit;
+  transition: border-color .15s, box-shadow .15s; }
+input:focus, select:focus { outline: none; border-color: var(--acc); box-shadow: var(--ring); }
+input::placeholder { color: var(--faint); }
+select { cursor: pointer; }
+input[type="checkbox"] { accent-color: var(--acc); }
 
-  pre.out { background:#f8fafc; border:1px solid var(--line); border-radius:10px;
-      padding:14px 16px; overflow:auto; max-height:480px; white-space:pre;
-      font:12px/1.7 var(--mono); color:#3b4a66; }
-  .out-head { display:flex; align-items:center; justify-content:space-between; gap:10px;
-      margin:14px 0 8px; color:var(--faint); font-size:12px; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 12px 14px; margin-bottom: 13px; }
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field > .f-lbl { font-size: 12px; font-weight: 600; color: var(--dim); line-height: 1.3; }
+.field > .f-lbl em { font-style: normal; font-weight: 400; color: var(--faint); font-size: 11px;
+  margin-left: 4px; }
+.field input, .field select { width: 100%; }
+.field-wide { grid-column: span 2; }
+@media (max-width: 640px) { .field-wide { grid-column: 1 / -1; } }
+.field-switch { justify-content: flex-end; padding-bottom: 2px; }
+.form-actions { display: flex; align-items: center; gap: 11px; flex-wrap: wrap; margin-top: 2px; }
 
-  /* 曲线图交互（内联 SVG + 数据点悬停详情） */
-  .chart-box svg { width:100%; height:auto; display:block; }
-  .chart-box g.pt { cursor:pointer; }
-  .chart-box g.pt:hover .pt-dot { stroke:#1a2438; stroke-width:1.4; }
-  #benchTip { position:fixed; z-index:200; display:none;
-      background:rgba(255,255,255,.97); border:1px solid var(--line2); border-radius:10px;
-      box-shadow:0 10px 30px rgba(23,37,84,.18); padding:7px 13px;
-      font-size:12.5px; font-weight:600; line-height:1.6; white-space:nowrap;
-      pointer-events:none; font-variant-numeric:tabular-nums; }
-  #benchTip.show { display:block; }
+/* ── 按钮 ─────────────────────────────────────────── */
+.btn { cursor: pointer; border-radius: 9px; border: 1px solid var(--line2); color: var(--txt);
+  background: var(--btn-bg); padding: 8px 16px; font-size: 13px; font-family: inherit;
+  display: inline-flex; align-items: center; gap: 7px; transition: .15s; white-space: nowrap; }
+.btn:hover { background: var(--btn-bg-hover); border-color: var(--line2); filter: brightness(1.02); }
+.btn:active { transform: translateY(1px); }
+.btn.primary { background: linear-gradient(135deg, #3b82f6, #2563eb); border-color: transparent;
+  color: #fff; font-weight: 600; box-shadow: 0 4px 14px rgba(37, 99, 235, .30); }
+.btn.primary:hover { filter: brightness(1.09); box-shadow: 0 6px 18px rgba(37, 99, 235, .38); }
+.btn.ghost { background: transparent; }
+.btn.ghost:hover { background: var(--acc-soft); border-color: var(--acc-soft2); }
+.btn.mini { padding: 4px 11px; font-size: 12px; border-radius: 7px; }
+.btn.danger { background: linear-gradient(135deg, #f43f5e, #e11d48); border-color: transparent; color: #fff; }
+.btn.danger-ghost { background: transparent; border-color: transparent; color: var(--dim); }
+.btn.danger-ghost:hover { color: var(--err); background: var(--err-soft); }
+.btn.x { background: transparent; border: none; color: var(--dim); font-size: 16px; padding: 4px 9px; }
+.btn.x:hover { color: var(--txt); background: var(--panel3); }
+.btn:disabled { opacity: .55; cursor: not-allowed; filter: none; transform: none; }
+.btn svg { width: 14px; height: 14px; }
 
-  /* JSON 高亮（浅色底） */
-  .j-key { color:#0369a1; } .j-str { color:#15803d; } .j-num { color:#b45309; }
-  .j-bool { color:#6d28d9; } .j-null { color:#be185d; }
+/* ── 开关 ─────────────────────────────────────────── */
+.switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; }
+.switch input { display: none; }
+.switch .track { width: 37px; height: 21px; border-radius: 999px; background: var(--track);
+  border: 1px solid var(--line2); position: relative; transition: .2s; flex: none; }
+.switch .track::after { content: ""; position: absolute; left: 2px; top: 2.5px; width: 14px; height: 14px;
+  border-radius: 50%; background: var(--faint); transition: .2s; }
+.switch input:checked + .track { background: linear-gradient(135deg, #2563eb, #0891b2);
+  border-color: transparent; }
+.switch input:checked + .track::after { left: 19px; background: #fff; }
+.switch-txt { display: flex; flex-direction: column; line-height: 1.35; }
+.switch-txt b { font-size: 13px; font-weight: 600; }
+.switch-txt small { color: var(--faint); font-size: 11px; }
 
-  /* 骨架屏 */
-  .sk { height:12px; border-radius:6px;
-      background:linear-gradient(90deg,#e9edf5 25%,#dce3ef 45%,#e9edf5 65%);
-      background-size:200% 100%; animation:shimmer 1.2s infinite; }
-  @keyframes shimmer { to { background-position:-200% 0; } }
+/* ── 提示行 / 别名 chips ──────────────────────────── */
+.alias-line, .charts-tip { color: var(--dim); font-size: 12px; line-height: 1.7;
+  margin: 0 0 14px; padding: 9px 13px; background: var(--panel2);
+  border: 1px solid var(--line); border-radius: 10px; }
+.alias-chip { cursor: pointer; display: inline-block; background: var(--acc-soft);
+  border: 1px solid var(--acc-soft2); color: var(--acc); border-radius: 7px;
+  padding: 1px 9px; font-size: 12px; margin: 2px 4px 2px 0; font-family: var(--mono);
+  transition: .15s; }
+.alias-chip:hover { background: var(--acc-soft2); }
+.status { font-size: 13px; min-height: 20px; color: var(--dim); }
+.status.ok { color: var(--ok); } .status.err { color: var(--err); } .status.run { color: var(--acc2); }
+.muted { color: var(--dim); } .faint { color: var(--faint); }
+.ok-txt { color: var(--ok); font-weight: 600; }
+.err-txt { color: var(--err); font-weight: 600; }
 
-  /* ── 弹窗 ─────────────────────────────── */
-  .modal-back { position:fixed; inset:0; z-index:100; background:rgba(15,23,42,.35);
-      backdrop-filter:blur(5px); display:none; align-items:flex-start;
-      justify-content:center; padding:4.5vh 18px; }
-  .modal-back.open { display:flex; }
-  .modal { width:min(1120px,100%); max-height:89vh; display:flex; flex-direction:column;
-      background:linear-gradient(180deg,#ffffff,#f8fafd); border:1px solid var(--line2);
-      border-radius:16px; box-shadow:0 30px 80px rgba(15,23,42,.22); animation:pop .18s ease; }
-  @keyframes pop { from { transform:translateY(12px) scale(.985); opacity:0; } }
-  .modal-head { display:flex; align-items:center; gap:14px; padding:15px 20px;
-      border-bottom:1px solid var(--line); flex-wrap:wrap; }
-  .mh-txt { min-width:0; }
-  .ttl { font-weight:700; font-size:15px; }
-  .modal-head .sub { color:var(--dim); font-size:12px; margin-top:2px; }
-  .tabs { margin-left:auto; display:flex; gap:4px; align-items:center;
-      background:#eef2f8; border:1px solid var(--line); padding:3px; border-radius:10px; }
-  .tab { cursor:pointer; border:none; background:transparent; color:var(--dim);
-      border-radius:8px; padding:6px 14px; font-size:13px; font-family:inherit; transition:.15s; }
-  .tab:hover { color:var(--txt); }
-  .tab.active { color:var(--txt); background:#fff;
-      box-shadow:0 1px 4px rgba(15,23,42,.12), inset 0 0 0 1px var(--line); }
-  .modal-body { padding:18px 20px; overflow:auto; }
+/* ── 表格 ─────────────────────────────────────────── */
+.tbl-wrap { border: 1px solid var(--line); border-radius: 12px; overflow: auto; max-height: 460px;
+  background: var(--panel); }
+table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+th { color: var(--faint); font-weight: 600; font-size: 11px; text-transform: uppercase;
+  letter-spacing: .6px; background: var(--panel2); position: sticky; top: 0; z-index: 2;
+  padding: 9px 14px; text-align: left; white-space: nowrap;
+  box-shadow: inset 0 -1px 0 var(--line); }
+td { padding: 9px 14px; box-shadow: inset 0 -1px 0 var(--line); white-space: nowrap;
+  vertical-align: middle; }
+tbody tr:last-child td { box-shadow: none; }
+tbody tr:nth-child(even) td { background: var(--zebra); }
+tbody tr { transition: background .12s; }
+tbody tr:hover td { background: var(--row-hover); }
+td.wrap { white-space: normal; }
+.mono, .idlink { font-family: var(--mono); font-size: 12.5px; }
+.idlink { color: var(--acc); cursor: pointer; }
+.idlink:hover { text-decoration: underline; }
+.ops { display: flex; gap: 6px; align-items: center; }
+.empty { color: var(--faint); text-align: center; padding: 34px 0 !important; white-space: normal; }
+.empty svg { display: block; margin: 0 auto 9px; width: 30px; height: 30px; opacity: .4; }
+.sys-cell { line-height: 1.5; font-size: 12.5px; }
+.sys-cell .l2 { color: var(--faint); font-size: 11.5px; }
 
-  .sub-t { color:var(--acc2); font-size:13px; font-weight:600; margin:18px 0 9px; }
-  .sub-t:first-child { margin-top:0; }
-  .loading-box { display:flex; align-items:center; justify-content:center; gap:10px;
-      color:var(--dim); padding:36px 0; }
+/* ── 状态标签 ─────────────────────────────────────── */
+.tag { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px;
+  border-radius: 999px; font-size: 12px; line-height: 1.5; white-space: nowrap; }
+.tag .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.tag.online, .tag.ok { background: var(--ok-soft); color: var(--ok); }
+.tag.offline, .tag.error, .tag.err { background: var(--err-soft); color: var(--err); }
+.tag.partial { background: var(--warn-soft); color: var(--warn); }
+.tag.unknown { background: var(--dim-soft); color: var(--dim); }
+.tag.run { background: var(--acc-soft); color: var(--acc); }
+.tag.mode { background: var(--acc-soft); color: var(--acc); font-family: var(--mono); font-size: 11px; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+.tag.online .dot, .tag.run .dot { animation: pulse 1.8s ease-in-out infinite; }
 
-  /* 概览结构化卡片 */
-  .ov-facts { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:14px; }
-  .fact { background:var(--panel2); border:1px solid var(--line); border-radius:10px;
-      padding:7px 14px; font-size:13px; }
-  .fact span { color:var(--faint); font-size:11px; display:block; line-height:1.3; }
-  .kv-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr));
-      gap:12px; margin-bottom:4px; }
-  .kv-card { background:var(--panel2); border:1px solid var(--line); border-radius:12px;
-      padding:13px 16px; }
-  .kv-t { font-size:12px; font-weight:600; color:var(--acc2); margin-bottom:9px; }
-  .kv { display:flex; justify-content:space-between; gap:12px; padding:3.5px 0; font-size:13px;
-      border-bottom:1px dashed #e6ebf4; }
-  .kv:last-child { border-bottom:none; }
-  .kv span { color:var(--faint); flex:none; }
-  .kv b { font-weight:500; text-align:right; word-break:break-all; }
-  .topo-chips { display:flex; flex-wrap:wrap; gap:8px; }
-  .topo-chip { background:#fff; border:1px solid var(--line2); border-radius:8px;
-      padding:4px 11px; font-size:12px; color:var(--dim); font-family:var(--mono); }
-  .topo-chip b { color:var(--acc2); font-weight:600; margin-right:7px; }
-  .err-box { background:rgba(225,29,72,.05); border:1px solid rgba(225,29,72,.25);
-      border-radius:10px; padding:12px 16px; color:#be123c; font-size:13px; margin-top:14px; }
-  .err-box ul { margin:6px 0 0; padding-left:18px; }
-  .err-box li { margin:3px 0; word-break:break-all; }
-  details.report { margin-top:16px; border:1px solid var(--line); border-radius:10px;
-      overflow:hidden; }
-  details.report summary { padding:10px 14px; cursor:pointer; color:var(--dim);
-      background:#f8fafd; font-size:13px; user-select:none; }
-  details.report summary:hover { color:var(--txt); }
-  details.report[open] summary { border-bottom:1px solid var(--line); }
-  details.report pre { margin:0; border:none; border-radius:0; max-height:420px; }
+/* ── 输出块 ───────────────────────────────────────── */
+pre.out { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px;
+  padding: 14px 16px; overflow: auto; max-height: 480px; white-space: pre;
+  font: 12px/1.7 var(--mono); color: var(--code); }
+.out-head { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin: 14px 0 8px; color: var(--faint); font-size: 12px; }
 
-  /* GPU 卡片 */
-  .gpu-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(330px,1fr)); gap:12px; }
-  .gpu-card { background:#fff; border:1px solid var(--line); border-radius:12px;
-      padding:14px 16px; transition:border-color .15s, box-shadow .15s; }
-  .gpu-card:hover { border-color:var(--line2); box-shadow:0 6px 18px rgba(23,37,84,.07); }
-  .gpu-head { display:flex; align-items:center; gap:9px; margin-bottom:12px; }
-  .gpu-idx { font-weight:700; color:var(--acc2); font-family:var(--mono); font-size:13px; flex:none; }
-  .gpu-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-      font-size:13px; color:var(--txt); }
-  .mrow { display:grid; grid-template-columns:44px 1fr 92px; align-items:center; gap:9px;
-      margin:7px 0; font-size:12px; }
-  .mlbl { color:var(--faint); }
-  .mval { text-align:right; font-family:var(--mono); color:var(--dim); font-weight:500;
-      font-size:11.5px; white-space:nowrap; }
-  .bar { height:6px; border-radius:99px; background:#e9eef6; overflow:hidden; }
-  .bar.thin { height:4px; margin-top:4px; min-width:96px; }
-  .bar .fill { height:100%; border-radius:99px; transition:width .5s ease; }
-  .fill.ok { background:linear-gradient(90deg,#059669,#34d399); }
-  .fill.warn { background:linear-gradient(90deg,#d97706,#fbbf24); }
-  .fill.err { background:linear-gradient(90deg,#e11d48,#fb7185); }
-  .fill.acc { background:linear-gradient(90deg,#2563eb,#0891b2); }
-  .gpu-meta { display:flex; flex-wrap:wrap; gap:5px 14px; margin-top:11px; padding-top:10px;
-      border-top:1px dashed var(--line); font-size:11.5px; color:var(--faint); }
-  .gpu-meta b { color:var(--dim); font-weight:500; font-family:var(--mono); font-size:11px; }
+/* ── 曲线图交互 ───────────────────────────────────── */
+.chart-box { border-radius: 12px; overflow: hidden; }
+.chart-box svg, .chart-svg svg { width: 100%; height: auto; display: block; }
+.chart-svg { min-height: 200px; }
+.chart-box g.pt { cursor: pointer; }
+.chart-box g.pt:hover .pt-dot { stroke: var(--txt); stroke-width: 1.4; }
+#benchTip { position: fixed; z-index: 200; display: none;
+  background: var(--panel); border: 1px solid var(--line2); border-radius: 10px;
+  box-shadow: var(--shadow-lg); padding: 7px 13px; color: var(--txt);
+  font-size: 12.5px; font-weight: 600; line-height: 1.6; white-space: nowrap;
+  pointer-events: none; font-variant-numeric: tabular-nums; }
+#benchTip.show { display: block; }
 
-  /* 探针分卡 */
-  .probe-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:12px; }
-  .probe-card { background:var(--panel2); border:1px solid var(--line); border-radius:12px;
-      padding:13px 16px; }
-  .pc-head { display:flex; align-items:center; gap:8px; font-weight:700; font-family:var(--mono);
-      color:var(--acc2); font-size:13px; margin-bottom:9px; }
-  .pc-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-      font-weight:400; font-family:inherit; color:var(--faint); font-size:11px; }
-  .prow { display:grid; grid-template-columns:64px 1fr 78px; align-items:center; gap:9px;
-      margin:7px 0; font-size:12px; }
+/* ── JSON 高亮 ────────────────────────────────────── */
+.j-key { color: #0369a1; } .j-str { color: #15803d; } .j-num { color: #b45309; }
+.j-bool { color: #6d28d9; } .j-null { color: #be185d; }
+[data-theme="dark"] .j-key { color: #7dd3fc; } [data-theme="dark"] .j-str { color: #86efac; }
+[data-theme="dark"] .j-num { color: #fcd34d; } [data-theme="dark"] .j-bool { color: #c4b5fd; }
+[data-theme="dark"] .j-null { color: #f9a8d4; }
 
-  /* ── 确认对话框 ────────────────────────── */
-  .confirm-back { position:fixed; inset:0; z-index:300; background:rgba(15,23,42,.4);
-      backdrop-filter:blur(4px); display:none; place-items:center; padding:18px; }
-  .confirm-back.open { display:grid; }
-  .confirm { width:min(400px,94vw); background:#fff; border:1px solid var(--line2);
-      border-radius:16px; padding:24px; text-align:center;
-      box-shadow:0 24px 70px rgba(15,23,42,.25); animation:pop .16s ease; }
-  .cf-ico { width:46px; height:46px; margin:0 auto 13px; border-radius:50%; display:grid;
-      place-items:center; background:rgba(225,29,72,.1); color:var(--err);
-      font-size:21px; font-weight:700; }
-  .cf-msg { font-size:14px; margin-bottom:20px; line-height:1.6; word-break:break-all; }
-  .cf-btns { display:flex; gap:10px; justify-content:center; }
+/* ── 骨架屏 ───────────────────────────────────────── */
+.sk { height: 12px; border-radius: 6px;
+  background: linear-gradient(90deg, var(--panel3) 25%, var(--line) 45%, var(--panel3) 65%);
+  background-size: 200% 100%; animation: shimmer 1.2s infinite; }
+@keyframes shimmer { to { background-position: -200% 0; } }
 
-  /* ── Toast ────────────────────────────── */
-  #toasts { position:fixed; right:18px; bottom:18px; z-index:400; display:flex;
-      flex-direction:column; gap:8px; }
-  .toast { background:#fff; border:1px solid var(--line2); border-left:3px solid var(--acc);
-      border-radius:10px; padding:10px 16px; font-size:13px;
-      min-width:230px; max-width:430px; box-shadow:0 12px 30px rgba(15,23,42,.16);
-      animation:pop .18s ease; transition:opacity .25s, transform .25s; }
-  .toast.ok { border-left-color:var(--ok); } .toast.err { border-left-color:var(--err); }
-  .toast.bye { opacity:0; transform:translateY(8px); }
+/* ── 弹窗 ─────────────────────────────────────────── */
+.modal-back { position: fixed; inset: 0; z-index: 100; background: var(--modal-back);
+  backdrop-filter: blur(6px); display: none; align-items: flex-start;
+  justify-content: center; padding: 4.5vh 18px; }
+.modal-back.open { display: flex; }
+.modal { width: min(1160px, 100%); max-height: 89vh; display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid var(--line2);
+  border-radius: 16px; box-shadow: var(--shadow-lg); animation: pop .18s ease; }
+@keyframes pop { from { transform: translateY(12px) scale(.985); opacity: 0; } }
+.modal-head { display: flex; align-items: center; gap: 14px; padding: 15px 20px;
+  border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.mh-txt { min-width: 0; }
+.ttl { font-weight: 700; font-size: 15px; }
+.modal-head .sub { color: var(--dim); font-size: 12px; margin-top: 2px; }
+.tabs { margin-left: auto; display: flex; gap: 4px; align-items: center;
+  background: var(--panel3); border: 1px solid var(--line); padding: 3px; border-radius: 10px; }
+.tab { cursor: pointer; border: none; background: transparent; color: var(--dim);
+  border-radius: 8px; padding: 6px 14px; font-size: 13px; font-family: inherit; transition: .15s; }
+.tab:hover { color: var(--txt); }
+.tab.active { color: var(--txt); background: var(--panel); font-weight: 600;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, .14), inset 0 0 0 1px var(--line); }
+.modal-body { padding: 18px 20px; overflow: auto; }
 
-  .spin { width:13px; height:13px; border:2px solid rgba(255,255,255,.4);
-      border-top-color:#fff; border-radius:50%; display:none;
-      animation:rot .7s linear infinite; }
-  .spin.show { display:inline-block; }
-  .spin.big { width:18px; height:18px; border-width:2.5px;
-      border-color:rgba(37,99,235,.2); border-top-color:var(--acc); }
-  .btn.loading .spin { display:inline-block; }
-  @keyframes rot { to { transform:rotate(360deg); } }
+.sub-t { color: var(--acc2); font-size: 13px; font-weight: 600; margin: 18px 0 9px; }
+.sub-t:first-child { margin-top: 0; }
+.loading-box { display: flex; align-items: center; justify-content: center; gap: 10px;
+  color: var(--dim); padding: 36px 0; }
 
-  @media (max-width:960px) { .stats { grid-template-columns:repeat(2,1fr); } }
-  @media (max-width:600px) {
-    .stats { grid-template-columns:1fr; }
-    .topbar { padding:10px 14px; } main { padding:16px 14px 70px; }
-    .card { padding:16px; } .dbchip { display:none; }
-  }
+/* ── 概览结构化卡片 ───────────────────────────────── */
+.ov-facts { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.fact { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px;
+  padding: 7px 14px; font-size: 13px; }
+.fact span { color: var(--faint); font-size: 11px; display: block; line-height: 1.3; }
+.kv-grid, .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px; margin-bottom: 4px; }
+.kv-card { background: var(--panel2); border: 1px solid var(--line); border-radius: 12px;
+  padding: 13px 16px; }
+.kv-t { font-size: 12px; font-weight: 600; color: var(--acc2); margin-bottom: 9px; }
+.kv { display: flex; justify-content: space-between; gap: 12px; padding: 3.5px 0; font-size: 13px;
+  box-shadow: inset 0 -1px 0 var(--line); }
+.kv:last-child { box-shadow: none; }
+.kv span { color: var(--faint); flex: none; }
+.kv b { font-weight: 500; text-align: right; word-break: break-all; }
+.topo-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.topo-chip { background: var(--panel); border: 1px solid var(--line2); border-radius: 8px;
+  padding: 4px 11px; font-size: 12px; color: var(--dim); font-family: var(--mono); }
+.topo-chip b { color: var(--acc2); font-weight: 600; margin-right: 7px; }
+.err-box { background: var(--err-soft); border: 1px solid rgba(225, 29, 72, .28);
+  border-radius: 10px; padding: 12px 16px; color: var(--err); font-size: 13px; margin-top: 14px; }
+[data-theme="dark"] .err-box { border-color: rgba(251, 113, 133, .30); }
+.err-box ul { margin: 6px 0 0; padding-left: 18px; }
+.err-box li { margin: 3px 0; word-break: break-all; }
+details.report { margin-top: 16px; border: 1px solid var(--line); border-radius: 10px;
+  overflow: hidden; }
+details.report summary { padding: 10px 14px; cursor: pointer; color: var(--dim);
+  background: var(--panel2); font-size: 13px; user-select: none; }
+details.report summary:hover { color: var(--txt); }
+details.report[open] summary { border-bottom: 1px solid var(--line); }
+details.report pre { margin: 0; border: none; border-radius: 0; max-height: 420px; }
+
+/* ── GPU 卡片 ─────────────────────────────────────── */
+.gpu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 12px; }
+.gpu-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 14px 16px; transition: border-color .15s, box-shadow .15s; }
+.gpu-card:hover { border-color: var(--line2); box-shadow: var(--shadow-md); }
+.gpu-head { display: flex; align-items: center; gap: 9px; margin-bottom: 12px; }
+.gpu-idx { font-weight: 700; color: var(--acc2); font-family: var(--mono); font-size: 13px; flex: none; }
+.gpu-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px; color: var(--txt); }
+.mrow { display: grid; grid-template-columns: 44px 1fr 96px; align-items: center; gap: 9px;
+  margin: 7px 0; font-size: 12px; }
+.mlbl { color: var(--faint); }
+.mval { text-align: right; font-family: var(--mono); color: var(--dim); font-weight: 500;
+  font-size: 11.5px; white-space: nowrap; }
+.bar { height: 6px; border-radius: 99px; background: var(--track); overflow: hidden; }
+.bar.thin { height: 4px; margin-top: 4px; min-width: 96px; }
+.bar .fill { height: 100%; border-radius: 99px; transition: width .5s ease; }
+.fill.ok { background: linear-gradient(90deg, #059669, #34d399); }
+.fill.warn { background: linear-gradient(90deg, #d97706, #fbbf24); }
+.fill.err { background: linear-gradient(90deg, #e11d48, #fb7185); }
+.fill.acc { background: linear-gradient(90deg, #2563eb, #0891b2); }
+.gpu-meta { display: flex; flex-wrap: wrap; gap: 5px 14px; margin-top: 11px; padding-top: 10px;
+  border-top: 1px dashed var(--line); font-size: 11.5px; color: var(--faint); }
+.gpu-meta b { color: var(--dim); font-weight: 500; font-family: var(--mono); font-size: 11px; }
+
+/* ── 探针分卡 ─────────────────────────────────────── */
+.probe-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.probe-card { background: var(--panel2); border: 1px solid var(--line); border-radius: 12px;
+  padding: 13px 16px; }
+.pc-head { display: flex; align-items: center; gap: 8px; font-weight: 700; font-family: var(--mono);
+  color: var(--acc2); font-size: 13px; margin-bottom: 9px; }
+.pc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 400; font-family: inherit; color: var(--faint); font-size: 11px; }
+.prow { display: grid; grid-template-columns: 64px 1fr 78px; align-items: center; gap: 9px;
+  margin: 7px 0; font-size: 12px; }
+
+/* ── 确认对话框 ───────────────────────────────────── */
+.confirm-back { position: fixed; inset: 0; z-index: 300; background: var(--modal-back);
+  backdrop-filter: blur(5px); display: none; place-items: center; padding: 18px; }
+.confirm-back.open { display: grid; }
+.confirm { width: min(400px, 94vw); background: var(--panel); border: 1px solid var(--line2);
+  border-radius: 16px; padding: 24px; text-align: center;
+  box-shadow: var(--shadow-lg); animation: pop .16s ease; }
+.cf-ico { width: 46px; height: 46px; margin: 0 auto 13px; border-radius: 50%; display: grid;
+  place-items: center; background: var(--err-soft); color: var(--err);
+  font-size: 21px; font-weight: 700; }
+.cf-msg { font-size: 14px; margin-bottom: 20px; line-height: 1.6; word-break: break-all; }
+.cf-btns { display: flex; gap: 10px; justify-content: center; }
+
+/* ── Toast ────────────────────────────────────────── */
+#toasts { position: fixed; right: 18px; bottom: 18px; z-index: 400; display: flex;
+  flex-direction: column; gap: 8px; }
+.toast { background: var(--panel); border: 1px solid var(--line2); border-left: 3px solid var(--acc);
+  border-radius: 10px; padding: 10px 16px; font-size: 13px; color: var(--txt);
+  min-width: 230px; max-width: 430px; box-shadow: var(--shadow-lg);
+  animation: pop .18s ease; transition: opacity .25s, transform .25s; }
+.toast.ok { border-left-color: var(--ok); } .toast.err { border-left-color: var(--err); }
+.toast.bye { opacity: 0; transform: translateY(8px); }
+
+/* ── 加载旋转 ─────────────────────────────────────── */
+.spin { width: 13px; height: 13px; border: 2px solid rgba(255, 255, 255, .4);
+  border-top-color: #fff; border-radius: 50%; display: none;
+  animation: rot .7s linear infinite; }
+.spin.show { display: inline-block; }
+.spin.big { width: 18px; height: 18px; border-width: 2.5px;
+  border-color: var(--acc-soft2); border-top-color: var(--acc); }
+.btn.loading .spin { display: inline-block; }
+@keyframes rot { to { transform: rotate(360deg); } }
+
+/* ── 响应式 ───────────────────────────────────────── */
+@media (max-width: 1100px) {
+  main { margin: 0 20px 0 250px; }
+}
+@media (max-width: 960px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 640px) {
+  .stats { grid-template-columns: 1fr; }
+  .topbar { padding: 10px 14px; } main { padding: 14px 0 70px; }
+  .card { padding: 15px; } .dbchip { display: none; }
+  .form-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
 </style>
+<script>
+/* 主题预设：深色环境下避免浅色闪烁（FOUC） */
+try {
+  var _t = localStorage.getItem('inferSotaTheme');
+  if (_t !== 'dark' && _t !== 'light') {
+    _t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  }
+  document.documentElement.setAttribute('data-theme', _t);
+} catch (e) {}
+</script>
 </head>
 <body>
 
@@ -326,6 +529,10 @@
     <div><b>infer-sota</b><small>GPU 采集控制台 · 为 vLLM 模拟计算建模存档</small></div>
   </div>
   <div class="top-right">
+    <button class="icon-btn" id="themeBtn" onclick="toggleTheme()" title="切换 浅色 / 深色 主题" aria-label="切换主题">
+      <svg class="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8"/></svg>
+      <svg class="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+    </button>
     <button class="btn ghost" onclick="refreshAll()" title="刷新全部数据">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
       刷新</button>
@@ -336,6 +543,27 @@
 </header>
 
 <main>
+
+  <nav class="mainnav" id="mainNav" aria-label="功能导航">
+    <div class="nav-group">采集管理</div>
+    <button class="active" id="mnav-btn-reg" onclick="switchMain('reg')" title="服务器注册">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
+      <span class="nav-txt">服务器注册</span><span class="nav-badge" id="badgeReg"></span></button>
+    <button id="mnav-btn-collect" onclick="switchMain('collect')" title="数据采集">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>
+      <span class="nav-txt">数据采集</span></button>
+    <button id="mnav-btn-hist" onclick="switchMain('hist')" title="采集历史">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l2.5 2"/></svg>
+      <span class="nav-txt">采集历史</span><span class="nav-badge" id="badgeHist"></span></button>
+    <div class="nav-group">模拟实验</div>
+    <button id="mnav-btn-bench" onclick="switchMain('bench')" title="vLLM 压测">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h4V10H3zM10 20h4V4h-4zM17 20h4v-7h-4z"/></svg>
+      <span class="nav-txt">vLLM 压测</span><span class="nav-badge" id="badgeBench"></span></button>
+    <button id="mnav-btn-sim" onclick="switchMain('sim')" title="vLLM 模拟">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+      <span class="nav-txt">vLLM 模拟</span><span class="nav-badge" id="badgeSim"></span></button>
+    <div class="side-cap">infer-sota · GPU 采集与模拟控制台</div>
+  </nav>
 
   <div class="stats">
     <div class="stat" style="--sc:#2563eb;--scb:rgba(37,99,235,.1)">
@@ -360,104 +588,211 @@
     </div>
   </div>
 
-  <section class="card">
-    <div class="card-head">
-      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>服务器注册</h2>
-      <span class="sub">读取 config/ssh_config（格式同 ~/.ssh/config）</span>
-      <span class="spacer"></span>
-      <button class="btn ghost" onclick="registerLocal()">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>
-        注册本机</button>
+  <section class="page" id="secReg">
+    <div class="page-head">
+      <span class="ph-ico" style="--pi:#2563eb;--pib:rgba(37,99,235,.12)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></span>
+      <div class="ph-txt">
+        <h1>服务器注册</h1>
+        <p>读取 config/ssh_config（格式同 ~/.ssh/config），注册后即可对其执行采集与压测。</p>
+      </div>
+      <div class="ph-act">
+        <button class="btn ghost" onclick="registerLocal()" title="以 local 模式注册当前机器">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>
+          注册本机</button>
+      </div>
     </div>
-    <div class="row">
-      <input id="aliasInput" list="aliasList" placeholder="主机别名，如 gpu8（回车直接注册）" style="width:250px">
+    <div class="card">
+      <div class="form-grid">
+        <label class="field field-wide"><span class="f-lbl">主机别名 <em>回车直接注册</em></span>
+          <input id="aliasInput" list="aliasList" placeholder="如 gpu8"></label>
+        <label class="field"><span class="f-lbl">SSH 密码 <em>可选 · 不落盘</em></span>
+          <input id="pwdInput" type="password" placeholder="免密可留空"></label>
+      </div>
       <datalist id="aliasList"></datalist>
-      <input id="pwdInput" type="password" placeholder="ssh 密码（可选，不落盘）" style="width:200px">
-      <button class="btn primary" id="regBtn" onclick="register()">
-        <span class="spin"></span>注册服务器</button>
-    </div>
-    <div class="alias-line">可注册别名（点击填入）：<span id="aliasText">加载中…</span></div>
-    <div class="tbl-wrap">
-      <table>
-        <thead><tr><th>别名</th><th>模式</th><th>地址</th><th>用户</th><th>状态</th><th>系统信息</th>
-          <th>注册时间</th><th>最近采集</th><th style="width:150px">操作</th></tr></thead>
-        <tbody id="serverRows"></tbody>
-      </table>
-    </div>
-  </section>
-
-  <section class="card">
-    <div class="card-head">
-      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>数据采集</h2>
-      <span class="sub">更新/采集已注册机器，整次数据按时间唯一 ID 存入 SQLite</span>
-    </div>
-    <div class="row">
-      <select id="collectTarget" style="min-width:215px"></select>
-      <label class="switch" title="CE/SM 双路 D2D、H2D、全卡对 P2P、64KB~256MB 分尺寸；无 torch 时自动测速选最快镜像安装">
-        <input type="checkbox" id="probeChk" checked>
-        <span class="track"></span>
-        <span class="switch-txt"><b>带宽探针</b><small>D2D(CE/SM) · H2D · 全卡对 P2P · 分块尺寸扫描</small></span>
-      </label>
-      <button class="btn primary" id="collectBtn" onclick="collect()">
-        <span class="spin"></span><span class="btn-txt">开始采集</span></button>
-      <span id="collectStatus" class="status"></span>
-    </div>
-    <div id="collectOutWrap" hidden>
-      <div class="out-head"><span>采集报告</span>
-        <button class="btn mini ghost" onclick="copyCollect(this)">复制</button></div>
-      <pre class="out" id="collectOutput"></pre>
+      <div class="form-actions" style="margin-bottom:13px">
+        <button class="btn primary" id="regBtn" onclick="register()">
+          <span class="spin"></span>注册服务器</button>
+      </div>
+      <div class="alias-line">可注册别名（点击填入）：<span id="aliasText">加载中…</span></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>别名</th><th>模式</th><th>地址</th><th>用户</th><th>状态</th><th>系统信息</th>
+            <th>注册时间</th><th>最近采集</th><th style="width:150px">操作</th></tr></thead>
+          <tbody id="serverRows"></tbody>
+        </table>
+      </div>
     </div>
   </section>
 
-  <section class="card">
-    <div class="card-head">
-      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l2.5 2"/></svg>采集历史</h2>
-      <span class="sub">点击采集 ID 查看详情（概览 / GPU 明细 / 原始 JSON）</span>
-      <span class="spacer"></span>
-      <input id="histFilter" placeholder="过滤：主机 / 采集 ID" style="width:200px">
+  <section class="page" id="secCollect" hidden>
+    <div class="page-head">
+      <span class="ph-ico" style="--pi:#0891b2;--pib:rgba(8,145,178,.12)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></span>
+      <div class="ph-txt">
+        <h1>数据采集</h1>
+        <p>更新 / 采集已注册机器，整次数据按时间唯一 ID 存入 SQLite。</p>
+      </div>
     </div>
-    <div class="tbl-wrap">
-      <table>
-        <thead><tr><th>采集 ID</th><th>主机</th><th>时间</th><th>状态</th><th>GPU 数</th>
-          <th>驱动</th><th>CUDA</th><th>探针</th><th style="width:150px">操作</th></tr></thead>
-        <tbody id="historyRows"></tbody>
-      </table>
+    <div class="card">
+      <div class="form-grid">
+        <label class="field field-wide"><span class="f-lbl">目标主机</span>
+          <select id="collectTarget"></select></label>
+        <div class="field field-switch">
+          <label class="switch" title="CE/SM 双路 D2D、H2D、全卡对 P2P、64KB~256MB 分尺寸；无 torch 时自动测速选最快镜像安装">
+            <input type="checkbox" id="probeChk" checked>
+            <span class="track"></span>
+            <span class="switch-txt"><b>带宽探针</b><small>D2D(CE/SM) · H2D · 全卡对 P2P · 分块尺寸扫描</small></span>
+          </label>
+        </div>
+      </div>
+      <div class="form-actions">
+        <button class="btn primary" id="collectBtn" onclick="collect()">
+          <span class="spin"></span><span class="btn-txt">开始采集</span></button>
+        <span id="collectStatus" class="status"></span>
+      </div>
+      <div id="collectOutWrap" hidden>
+        <div class="out-head"><span>采集报告</span>
+          <button class="btn mini ghost" onclick="copyCollect(this)">复制</button></div>
+        <pre class="out" id="collectOutput"></pre>
+      </div>
     </div>
   </section>
 
-  <section class="card">
-    <div class="card-head">
-      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h4V10H3zM10 20h4V4h-4zM17 20h4v-7h-4z"/></svg>vLLM 基准测试</h2>
-      <span class="sub">自动发现目标机运行中的 vLLM（native/docker），记录引擎档案 + 压测矩阵 + 每请求轨迹 / 曲线图</span>
+  <section class="page" id="secHist" hidden>
+    <div class="page-head">
+      <span class="ph-ico" style="--pi:#7c3aed;--pib:rgba(124,58,237,.12)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l2.5 2"/></svg></span>
+      <div class="ph-txt">
+        <h1>采集历史</h1>
+        <p>点击采集 ID 查看详情（概览 / GPU 明细 / 原始 JSON）。</p>
+      </div>
+      <div class="ph-act">
+        <input id="histFilter" placeholder="过滤：主机 / 采集 ID" style="width:215px">
+      </div>
     </div>
-    <div class="row">
-      <select id="benchTarget" style="min-width:180px"></select>
-      <label title="并发列表（留空=默认 8,16,32,64,96,128）">并发 <input id="benchConc" placeholder="8,16,32,64,96,128" style="width:150px" class="mono"></label>
-      <label title="共享前缀 token 数（默认 131072 = 128k，预热建立缓存）">共享前缀 <input id="benchPrefix" placeholder="131072" style="width:76px" class="mono"></label>
-      <label title="新增前缀列表（默认 2048,4608 = 2k 与 4.5k）">新增前缀 <input id="benchUnique" placeholder="2048,4608" style="width:100px" class="mono"></label>
-      <label title="输出 = 新增输入 ÷ 该值（默认 4，即输出为新增输入的 1/4）">输出除数 <input id="benchOutDiv" placeholder="4" style="width:44px" class="mono"></label>
-      <label title="单场景超时上限（秒），留空自动估算">超时 <input id="benchTimeout" placeholder="自动" style="width:70px" class="mono"></label>
-      <label class="switch" title="只发现 vLLM 并打印引擎档案与场景矩阵，不压测">
-        <input type="checkbox" id="benchDry">
-        <span class="track"></span>
-        <span class="switch-txt"><b>dry</b><small>只发现不压测</small></span>
-      </label>
-      <button class="btn primary" id="benchBtn" onclick="benchRun()">
-        <span class="spin"></span><span class="btn-txt">开始压测</span></button>
-      <span id="benchStatus" class="status"></span>
+    <div class="card">
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>采集 ID</th><th>主机</th><th>时间</th><th>状态</th><th>GPU 数</th>
+            <th>驱动</th><th>CUDA</th><th>探针</th><th style="width:150px">操作</th></tr></thead>
+          <tbody id="historyRows"></tbody>
+        </table>
+      </div>
     </div>
-    <div class="alias-line">场景 = 128k 共享前缀（预热 1 发建缓存，不计入统计）+ 新增前缀 2k/4.5k，输出=新增输入×1/4（512/1152）；并发 8~128，num=2×并发（32~128 自动夹取）；采集 TTFT / prefill 速度 / decode 速度曲线（平均+p95 慢尾：速度 p95 = 95% 请求 ≥ 该值），详情「曲线图」查看；客户端跑在 vLLM 所在环境（docker 容器内优先），回环地址压测无网络噪声</div>
-    <div id="benchOutWrap" hidden>
-      <div class="out-head"><span>压测日志（实时滚动）</span>
-        <button class="btn mini ghost" onclick="copyText(benchLogText,this)">复制</button></div>
-      <pre class="out" id="benchOutput" style="max-height:260px"></pre>
+  </section>
+
+  <section class="page" id="secBench" hidden>
+    <div class="page-head">
+      <span class="ph-ico" style="--pi:#059669;--pib:rgba(5,150,105,.12)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h4V10H3zM10 20h4V4h-4zM17 20h4v-7h-4z"/></svg></span>
+      <div class="ph-txt">
+        <h1>vLLM 基准测试</h1>
+        <p>自动发现目标机运行中的 vLLM（native/docker），记录引擎档案 + 压测矩阵 + 每请求轨迹 / 曲线图。</p>
+      </div>
     </div>
-    <div class="tbl-wrap" style="margin-top:12px">
-      <table>
-        <thead><tr><th>压测 ID</th><th>主机</th><th>时间</th><th>状态</th><th>模式</th><th>vLLM</th>
-          <th>模型</th><th>场景</th><th style="width:150px">操作</th></tr></thead>
-        <tbody id="benchRows"></tbody>
-      </table>
+    <div class="card">
+      <div class="form-grid">
+        <label class="field field-wide"><span class="f-lbl">目标主机</span>
+          <select id="benchTarget"></select></label>
+        <label class="field" title="并发列表（留空=默认 8,16,32,64,96,128）"><span class="f-lbl">并发列表 <em>留空=默认</em></span>
+          <input id="benchConc" placeholder="8,16,32,64,96,128" class="mono"></label>
+        <label class="field" title="共享前缀 token 数（默认 131072 = 128k，预热建立缓存）"><span class="f-lbl">共享前缀 <em>tokens</em></span>
+          <input id="benchPrefix" placeholder="131072" class="mono"></label>
+        <label class="field" title="新增前缀列表（默认 2048,4608 = 2k 与 4.5k）"><span class="f-lbl">新增前缀</span>
+          <input id="benchUnique" placeholder="2048,4608" class="mono"></label>
+        <label class="field" title="输出 = 新增输入 ÷ 该值（默认 4，即输出为新增输入的 1/4）"><span class="f-lbl">输出除数</span>
+          <input id="benchOutDiv" placeholder="4" class="mono"></label>
+        <label class="field" title="单场景超时上限（秒），留空自动估算"><span class="f-lbl">超时 <em>秒 · 留空自动</em></span>
+          <input id="benchTimeout" placeholder="自动" class="mono"></label>
+        <div class="field field-switch">
+          <label class="switch" title="只发现 vLLM 并打印引擎档案与场景矩阵，不压测">
+            <input type="checkbox" id="benchDry">
+            <span class="track"></span>
+            <span class="switch-txt"><b>dry</b><small>只发现不压测</small></span>
+          </label>
+        </div>
+      </div>
+      <div class="form-actions" style="margin-bottom:13px">
+        <button class="btn primary" id="benchBtn" onclick="benchRun()">
+          <span class="spin"></span><span class="btn-txt">开始压测</span></button>
+        <span id="benchStatus" class="status"></span>
+      </div>
+      <div class="alias-line">场景 = 128k 共享前缀（预热 1 发建缓存，不计入统计）+ 新增前缀 2k/4.5k，输出=新增输入×1/4（512/1152）；并发 8~128，num=2×并发（32~128 自动夹取）；采集 TTFT / prefill 速度 / decode 速度曲线（平均+p95 慢尾：速度 p95 = 95% 请求 ≥ 该值），详情「曲线图」查看；客户端跑在 vLLM 所在环境（docker 容器内优先），回环地址压测无网络噪声</div>
+      <div id="benchOutWrap" hidden>
+        <div class="out-head"><span>压测日志（实时滚动）</span>
+          <button class="btn mini ghost" onclick="copyText(benchLogText,this)">复制</button></div>
+        <pre class="out" id="benchOutput" style="max-height:260px"></pre>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>压测 ID</th><th>主机</th><th>时间</th><th>状态</th><th>模式</th><th>vLLM</th>
+            <th>模型</th><th>场景</th><th style="width:150px">操作</th></tr></thead>
+          <tbody id="benchRows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="page" id="simSection" hidden>
+    <div class="page-head">
+      <span class="ph-ico" style="--pi:#d97706;--pib:rgba(217,119,6,.12)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg></span>
+      <div class="ph-txt">
+        <h1>vLLM 模拟测试</h1>
+        <p>不发请求，用采集硬件数据 + 模型 config 解析推演该模型该机器的 benchmark 成绩（校准因子按目标拟合/迁移）。</p>
+      </div>
+    </div>
+    <div class="card">
+      <div class="form-grid">
+        <label class="field" title="目标机（用该机采集的 GPU/CPU/拓扑数据模拟硬件）"><span class="f-lbl">目标机</span>
+          <select id="simTarget"></select></label>
+        <label class="field field-wide" title="HF/魔搭 repo id（如 Qwen/Qwen3-32B）· 本地 config.json 路径 · deployed:别名（该机已部署模型）· 远端模型目录（/models/xxx，需先选目标机）">
+          <span class="f-lbl">模型来源 <em>HF/魔搭 · config 路径 · deployed:别名</em></span>
+          <input id="simModel" list="simModelList" placeholder="如 Qwen/Qwen3-32B ｜ /models/Qwen3-32B ｜ deployed:gpu8" class="mono"></label>
+        <label class="field" title="最新 3 档：0.35.0 / 0.34.1 / 0.34.0；老版本可填 GitHub 地址（releases/tag/vX.Y.Z、tree/vX.Y.Z，自动解析 tag → 时代规则）；任意串可选，dev/fork 标注；留空 generic"><span class="f-lbl">vLLM 版本 <em>留空=generic</em></span>
+          <input id="simVersion" list="simVersionList" placeholder="vLLM 版本（最新 3 档下拉 / GitHub 地址 / 任意串）" class="mono"></label>
+        <label class="field" title="并发列表（留空=默认 8,16,32,64,96,128）"><span class="f-lbl">并发列表 <em>留空=默认</em></span>
+          <input id="simConc" placeholder="8,16,32,64,96,128" class="mono"></label>
+        <label class="field" title="共享前缀 token 数（默认 131072 = 128k）"><span class="f-lbl">共享前缀 <em>tokens</em></span>
+          <input id="simPrefix" placeholder="131072" class="mono"></label>
+        <label class="field" title="新增前缀列表（默认 2048,4608）"><span class="f-lbl">新增前缀</span>
+          <input id="simUnique" placeholder="2048,4608" class="mono"></label>
+        <label class="field" title="输出 = 新增输入 ÷ 该值（默认 4）"><span class="f-lbl">输出除数</span>
+          <input id="simOutDiv" placeholder="4" class="mono"></label>
+        <label class="field" title="每场景请求数"><span class="f-lbl">每场景请求数</span>
+          <input id="simNum" placeholder="默认" class="mono"></label>
+        <div class="field field-switch">
+          <label class="switch" title="不使用校准因子（纯物理推演，误差可能放大）">
+            <input type="checkbox" id="simNoCalib">
+            <span class="track"></span>
+            <span class="switch-txt"><b>无校准</b><small>纯物理推演</small></span>
+          </label>
+        </div>
+      </div>
+      <datalist id="simModelList"></datalist>
+      <datalist id="simVersionList"></datalist>
+      <div class="form-actions" style="margin-bottom:13px">
+        <button class="btn ghost" id="simPreviewBtn" onclick="simPreview()">预览模型</button>
+        <button class="btn primary" id="simBtn" onclick="simRun()">
+          <span class="spin"></span><span class="btn-txt">一键模拟</span></button>
+        <button class="btn ghost" id="simCalBtn" onclick="simCalibrate()" title="用该机实测 bench 场景校准模拟因子（落库）">校准此机</button>
+        <span id="simStatus" class="status"></span>
+      </div>
+      <div class="alias-line" id="simTargetInfo">目标机信息加载中…</div>
+      <div class="alias-line">原理：decode 瓶颈 = 显存带宽（权重 + 逐序列 KV 全上下文 + 注意力二次项）；TTFT = 位置排队（与新增输入严格线性）× prefill 速度；连续 batching + 前缀缓存块共享；KV 池容量逐出慢化。校准因子按目标（硬件|模型|版本簇）从该机实测 bench 场景拟合，无实测时迁移同簇校准。详见 docs/sim_principles.html</div>
+      <div id="simOutWrap" hidden>
+        <div class="out-head"><span>模拟日志（实时滚动）</span>
+          <button class="btn mini ghost" onclick="copyText(simLogText,this)">复制</button></div>
+        <pre class="out" id="simOutput" style="max-height:260px"></pre>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>模拟 ID</th><th>主机</th><th>时间</th><th>状态</th><th>模型</th>
+            <th>硬件</th><th>场景</th><th style="width:150px">操作</th></tr></thead>
+          <tbody id="simRows"></tbody>
+        </table>
+      </div>
     </div>
   </section>
 
@@ -506,6 +841,28 @@
 </div>
 
 <!-- 确认对话框 -->
+<!-- 模拟详情弹窗 -->
+<div class="modal-back" id="simModal" onclick="if(event.target===this)closeSimModal()">
+  <div class="modal">
+    <div class="modal-head">
+      <div class="mh-txt"><div class="ttl" id="sTitle">模拟详情</div><div class="sub" id="sSub"></div></div>
+      <div class="tabs">
+        <button class="tab active" id="stabbtn-so" onclick="simTab('so')">档案</button>
+        <button class="tab" id="stabbtn-ss" onclick="simTab('ss')">场景+误差</button>
+        <button class="tab" id="stabbtn-sc" onclick="simTab('sc')">曲线图</button>
+        <button class="tab" id="stabbtn-sj" onclick="simTab('sj')">原始 JSON</button>
+      </div>
+      <button class="btn x" onclick="closeSimModal()" title="关闭 (Esc)">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="tabpane" id="spane-so"></div>
+      <div class="tabpane" id="spane-ss"></div>
+      <div class="tabpane" id="spane-sc"></div>
+      <div class="tabpane" id="spane-sj"></div>
+    </div>
+  </div>
+</div>
+
 <div class="confirm-back" id="confirmBack" onclick="cfBackdrop(event)">
   <div class="confirm">
     <div class="cf-ico">!</div>
@@ -524,8 +881,36 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '-').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const f = v => (v === null || v === undefined || v === '') ? '-' : String(v);
 
+/* ---------- 主题（浅色 / 深色） ---------- */
+function applyTheme(t) { document.documentElement.setAttribute('data-theme', t); }
+function initTheme() {
+  let t = null;
+  try { t = localStorage.getItem('inferSotaTheme'); } catch (e) {}
+  if (t !== 'dark' && t !== 'light') {
+    t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  }
+  applyTheme(t);
+}
+function toggleTheme() {
+  const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  applyTheme(cur);
+  try { localStorage.setItem('inferSotaTheme', cur); } catch (e) {}
+}
+initTheme();
+
+/* ---------- 导航角标 ---------- */
+function setBadge(id, n) {
+  const el = $(id);
+  if (!el) return;
+  n = Number(n) || 0;
+  el.textContent = n > 0 ? (n > 999 ? '999+' : String(n)) : '';
+}
+
 async function api(path, opts) {
-  const r = await fetch(path, opts);
+  const o = opts || {};
+  if (o.body && typeof o.body === 'string')
+    o.headers = Object.assign({'Content-Type': 'application/json'}, o.headers || {});
+  const r = await fetch(path, o);
   const j = await r.json().catch(() => ({ok:false, error:'响应解析失败(HTTP '+r.status+')'}));
   if (!r.ok && !j.error) j.error = 'HTTP ' + r.status;
   return j;
@@ -627,6 +1012,7 @@ async function loadServers() {
   $('serverRows').innerHTML = skeletonRows(9);
   const j = await api('/api/servers');
   const servers = j.servers || [];
+  setBadge('badgeReg', servers.length);
   $('serverRows').innerHTML = servers.map(s => {
     const mi = s.machine_info || {};
     const l1 = esc(mi.os) || '-';
@@ -657,6 +1043,7 @@ async function loadHistory() {
   $('historyRows').innerHTML = skeletonRows(9);
   const j = await api('/api/collections?limit=50');
   histData = j.collections || [];
+  setBadge('badgeHist', histData.length);
   renderHistory();
 }
 function renderHistory() {
@@ -695,7 +1082,7 @@ async function loadStats() {
   if (j.last_time === '-') { el.textContent = '–'; el.title = ''; }
   else { el.textContent = j.last_alias + ' · ' + relTime(j.last_time); el.title = j.last_time; }
 }
-function refreshAll() { loadAliases(); loadServers(); loadHistory(); loadStats(); loadBench(); }
+function refreshAll() { loadAliases(); loadServers(); loadHistory(); loadStats(); loadBench(); loadSim(); loadSimTargets(); }
 
 /* ---------- 注册 ---------- */
 async function register() {
@@ -1049,6 +1436,7 @@ async function loadBench() {
   $('benchRows').innerHTML = skeletonRows(9);
   const j = await api('/api/bench?limit=50');
   benchData = j.runs || [];
+  setBadge('badgeBench', benchData.length);
   benchJobs = j.jobs || {};
   renderBench();
   /* 有运行中任务时持续轮询日志 */
@@ -1361,6 +1749,330 @@ async function showBench(id) {
     + '<pre class="out" style="max-height:60vh">' + jsonHtml(r) + '</pre>';
 }
 
+/* ---------- 模拟测试 ---------- */
+let simLogText = '', curSim = null, curSimTag = null;
+const SIM_STATUS = {running: 'tag run', ok: 'tag ok', error: 'tag err'};
+
+async function loadSimTargets() {
+  const j = await api('/api/sim/targets');
+  const sel = $('simTarget');
+  const prev = sel.value;
+  sel.innerHTML = '';
+  const modelChips = [];
+  if (j.ok) {
+    simTargetsCache = j.targets;
+    for (const t of j.targets) {
+      const o = document.createElement('option');
+      o.value = t.alias;
+      o.textContent = t.alias + (t.has_collection ? '' : '（无采集数据）')
+        + (t.deployed_model ? ' · ' + t.deployed_model : '');
+      sel.appendChild(o);
+      if (t.deployed_model) modelChips.push('deployed:' + t.alias);
+    }
+  }
+  const o = document.createElement('option');
+  o.value = '__custom__';
+  o.textContent = '自定义硬件（JSON）';
+  sel.appendChild(o);
+  if (prev) sel.value = prev;
+  $('simModelList').innerHTML = modelChips.map(a =>
+    '<option value="' + esc(a) + '">该机已部署模型</option>').join('');
+  simTargetInfo();
+}
+
+function simTargetInfo() {
+  const alias = $('simTarget').value;
+  if (alias === '__custom__') {
+    $('simTargetInfo').textContent = '自定义硬件：在下方 JSON 输入硬件档案（如 {"gpu_count":8,"gpu_name":"RTX 4090","gpu_mem_gb":48}）';
+    return;
+  }
+  const t = (simTargetsCache || []).find(x => x.alias === alias);
+  if (!t) { $('simTargetInfo').textContent = '目标机信息加载中…'; return; }
+  const cal = (t.calibrations || [])[0];
+  $('simTargetInfo').innerHTML = esc(alias) + ' @ ' + esc(t.host || '-')
+    + '（' + esc(t.mode || '-') + '，' + esc(t.status || '-') + '）'
+    + ' · 采集数据: ' + (t.has_collection ? '✓' : '✗（先采集）')
+    + ' · 已部署模型: ' + esc(t.deployed_model || '—')
+    + ' · 校准: ' + (cal ? '✓ ' + esc(cal.model_name || '') + '（误差 ' + fmtN(cal.fit_error, 1) + '%，' + cal.n_scenes + ' 场景）' : '未校准');
+}
+
+let simTargetsCache = null;
+async function loadSimVersions() {
+  const j = await api('/api/sim/versions');
+  if (!j.ok) return;
+  $('simVersionList').innerHTML = j.versions.map(v =>
+    '<option value="' + esc(v.id) + '">' + esc(v.label) + '（' + v.scheduler + '，max_num_seqs=' + v.max_num_seqs + '）</option>').join('');
+}
+
+async function loadSim() {
+  const j = await api('/api/sim?limit=30');
+  const tb = $('simRows');
+  if (!j.ok) { tb.innerHTML = emptyRow(8, '加载失败', j.error); return; }
+  setBadge('badgeSim', (j.runs || []).length);
+  const jobs = j.jobs || {};
+  if (!j.runs.length) {
+    tb.innerHTML = emptyRow(8, '尚无模拟记录', '选目标机 + 模型来源后点「一键模拟」');
+    return;
+  }
+  tb.innerHTML = j.runs.map(r => {
+    const mp = r.model || {}, hw = r.hardware || {};
+    const job = jobs[r.id];
+    const sc = r.summary || [];
+    return '<tr>'
+      + '<td><a class="idlink" data-act="sview" data-id="' + esc(r.id) + '">' + esc(r.id) + '</a></td>'
+      + '<td>' + esc(r.alias || '-') + '</td>'
+      + '<td>' + esc(r.collected_at || '-') + '</td>'
+      + '<td><span class="' + (SIM_STATUS[r.status] || 'tag') + '">' + esc(r.status) + '</span>'
+      +   (job && job.status === 'running' ? ' <span class="spin"></span>' : '') + '</td>'
+      + '<td title="' + esc(mp.name || '') + '">' + esc((mp.name || '-').slice(0, 22)) + '</td>'
+      + '<td>' + esc(hw.alias || '-') + '</td>'
+      + '<td>' + sc.length + '</td>'
+      + '<td><button class="btn mini" data-act="sview" data-id="' + esc(r.id) + '">详情</button>'
+      +   '<button class="btn mini danger-ghost" data-act="sdel" data-id="' + esc(r.id) + '">删除</button></td>'
+      + '</tr>';
+  }).join('');
+  const calBox = j.calibrations || [];
+  if (calBox.length && !$('simCalList')) {
+    const div = document.createElement('div');
+    div.id = 'simCalList';
+    div.className = 'alias-line';
+    div.style.marginTop = '6px';
+    $('simSection').querySelector('.tbl-wrap').after(div);
+  }
+  if (calBox.length && $('simCalList')) {
+    $('simCalList').innerHTML = '已校准目标: ' + calBox.map(c =>
+      '<span class="alias-chip" title="拟合误差 ' + fmtN(c.fit_error, 1) + '%，' + c.n_scenes + ' 个场景">'
+      + esc(c.alias) + ' · ' + esc(c.model_name || '') + '（' + fmtN(c.fit_error, 1) + '%）</span>').join(' ');
+  }
+}
+
+async function simPreview() {
+  const src = $('simModel').value.trim();
+  if (!src) { toast('先填模型来源', 'err'); return; }
+  const alias = $('simTarget').value;
+  const btn = $('simPreviewBtn');
+  btn.disabled = true;
+  const j = await api('/api/sim/preview-model', {method: 'POST', body: JSON.stringify({source: src, alias: alias === '__custom__' ? null : alias})});
+  btn.disabled = false;
+  if (!j.ok) { toast('预览失败: ' + j.error, 'err'); return; }
+  const m = j.model;
+  toast(m.name + ' · ' + m.params_total_b + 'B 参数 · 权重 ' + m.weights_gb + 'GB · KV ' + m.kv_bytes_per_token + 'B/tok · ' + (m.arch || '') + ' ' + (m.quant || ''), 'ok');
+}
+
+async function simRun() {
+  const alias = $('simTarget').value;
+  const src = $('simModel').value.trim();
+  if (!src) { toast('先填模型来源（HF/魔搭 repo id / config 路径 / deployed:别名）', 'err'); return; }
+  const body = {model_source: src,
+                alias: alias === '__custom__' ? null : alias,
+                vllm_version: $('simVersion').value.trim() || null,
+                use_calibration: !$('simNoCalib').checked,
+                auto_calibrate: true};
+  if (alias === '__custom__') {
+    const hj = prompt('自定义硬件 JSON（如 {"gpu_count":8,"gpu_name":"RTX 4090","gpu_mem_gb":48}）');
+    if (!hj) return;
+    try { body.custom_hw = JSON.parse(hj); } catch (e) { toast('JSON 解析失败: ' + e.message, 'err'); return; }
+  }
+  const conc = $('simConc').value.trim();
+  if (conc) body.conc = conc.split(',').map(x => parseInt(x)).filter(x => !isNaN(x));
+  if ($('simPrefix').value.trim()) body.prefix = $('simPrefix').value.trim();
+  const uniq = $('simUnique').value.trim();
+  if (uniq) body.unique = uniq.split(',').map(x => parseInt(x)).filter(x => !isNaN(x));
+  if ($('simOutDiv').value.trim()) body.out_div = $('simOutDiv').value.trim();
+  if ($('simNum').value.trim()) body.num = $('simNum').value.trim();
+  $('simBtn').disabled = true;
+  $('simOutWrap').hidden = false;
+  $('simOutput').textContent = '';
+  const j = await api('/api/sim/run', {method: 'POST', body: JSON.stringify(body)});
+  $('simBtn').disabled = false;
+  if (!j.ok) { toast('启动失败: ' + j.error, 'err'); $('simOutWrap').hidden = false; $('simOutput').textContent = '✗ 启动失败: ' + j.error; return; }
+  curSimTag = j.tag;
+  toast('模拟已启动（' + j.tag + '）', 'ok');
+  pollSimJob();
+}
+
+async function simCalibrate() {
+  const alias = $('simTarget').value;
+  if (alias === '__custom__') { toast('自定义硬件无实测 bench，无法校准', 'err'); return; }
+  $('simCalBtn').disabled = true;
+  $('simOutWrap').hidden = false;
+  $('simOutput').textContent = '';
+  const j = await api('/api/sim/calibrate', {method: 'POST', body: JSON.stringify({
+    alias: alias,
+    vllm_version: $('simVersion').value.trim() || null})});
+  $('simCalBtn').disabled = false;
+  if (!j.ok) { toast('启动失败: ' + j.error, 'err'); $('simOutWrap').hidden = false; $('simOutput').textContent = '✗ 启动失败: ' + j.error; return; }
+  curSimTag = j.tag;
+  toast('校准已启动（' + j.tag + '）', 'ok');
+  pollSimJob();
+}
+
+async function pollSimJob() {
+  if (!curSimTag) return;
+  const j = await api('/api/sim?limit=30');
+  const job = (j.jobs || {})[curSimTag];
+  if (!j.ok || !job) { curSimTag = null; return; }
+  $('simOutput').textContent = (job.log_tail || []).join('\n');
+  $('simOutput').scrollTop = $('simOutput').scrollHeight;
+  if (job.status === 'running') { setTimeout(pollSimJob, 2000); return; }
+  curSimTag = null;
+  if (job.status === 'ok') { toast('✓ 完成（' + (job.alias || '') + '）', 'ok'); loadSim(); loadSimTargets(); }
+  else toast('✗ 失败: ' + (job.error || ''), 'err');
+}
+
+function simTab(name) {
+  ['so', 'ss', 'sc', 'sj'].forEach(t => {
+    $('spane-' + t).hidden = t !== name;
+    $('stabbtn-' + t).classList.toggle('active', t === name);
+  });
+}
+function openSimModal() { $('simModal').classList.add('open'); }
+function closeSimModal() { $('simModal').classList.remove('open'); }
+
+function simProfileHtml(r) {
+  const mp = r.model || {}, hw = r.hardware || {}, vp = r.engine || {};
+  const calRaw = (r.factors || {}).info;
+  const cal = (calRaw && typeof calRaw === 'object') ? calRaw : {};
+  let h = '<div class="grid2">';
+  h += kvCard('模型档案', [
+    ['名称', esc(mp.name || '-')],
+    ['架构', esc(mp.arch || '-') + (mp.attention_kind ? ' · ' + esc(mp.attention_kind) : '')],
+    ['量化', esc(mp.quant || '无（BF16/FP16）')],
+    ['参数总量', fmtN((mp.params_total || 0) / 1e9, 1) + 'B'],
+    ['激活参数/token', fmtN((mp.params_active || 0) / 1e9, 2) + 'B'],
+    ['权重体积', fmtN(mp.weights_gb || (mp.weights_bytes || 0) / 1e9, 1) + 'GB'],
+    ['KV 每 token', fmtN(mp.kv_bytes_per_token, 0) + ' B/tok'],
+    ['状态 每序列', mp.state_bytes_per_seq ? fmtN(mp.state_bytes_per_seq / 1e6, 1) + 'MB' : '—'],
+    ['层数', (mp.num_layers || '-') + '（全注意力 ' + (mp.n_full_layers || '-') + ' / 线性 ' + (mp.n_linear_layers || 0) + '）'],
+    ['来源', esc(mp.source || '-')],
+  ]);
+  h += kvCard('硬件档案', [
+    ['GPU', (hw.gpu_count || '-') + '× ' + esc(hw.gpu_name || '-')],
+    ['单卡显存', fmtN(hw.gpu_mem_gb, 1) + 'GB'],
+    ['decode 带宽', fmtN(hw.bw_decode_gbps, 0) + 'GB/s（' + esc(hw.bw_source || '-') + '）'],
+    ['CPU', esc(hw.cpu_model || '-') + ' ×' + (hw.cpu_cores || '-')],
+    ['内存', fmtN(hw.mem_total_gb, 0) + 'GB'],
+    ['互联', esc((hw.topo_types || []).join(' / ') || '-')],
+    ['来源', esc(hw.source || hw.alias || '-')],
+  ]);
+  h += kvCard('版本与调度', [
+    ['输入', esc(vp.input || '-')],
+    ['匹配档', esc(vp.matched || '-')],
+    ['调度器', esc(vp.scheduler || '-')],
+    ['max_num_seqs', vp.max_num_seqs || '-'],
+    ['TP', vp.tp || hw.gpu_count || '-'],
+    ['dev/fork', vp.dev ? '是（dev 簇，迁移受限）' : '否'],
+  ]);
+  if (typeof calRaw === 'string' && calRaw) {
+    h += kvCard('校准', [['信息', esc(calRaw)]]);
+  } else {
+    h += kvCard('校准', [
+      ['目标', esc(cal.key || '未校准')],
+      ['拟合误差', cal.fit_error != null ? fmtN(cal.fit_error, 1) + '%' : '—'],
+      ['场景数', cal.n_scenes || '-'],
+      ['校准时间', esc(cal.calibrated_at || '-')],
+    ]);
+  }
+  h += '</div>';
+  const wl = r.workload || {};
+  h += '<div class="sub-t">工作负载</div><div class="alias-line">共享前缀 ' + (wl.prefix || wl.prefix_tokens || '-') + ' × 新增前缀 ['
+    + (wl.unique || wl.unique_tokens || []).join(',') + '] × 并发 [' + (wl.conc || []).join(',') + ']，输出=新增÷' + (wl.out_div || 4)
+    + '；每场景请求数 ' + (wl.num || '默认') + '；共 ' + (r.summary || []).length + ' 个场景</div>';
+  return h;
+}
+
+function simSummaryHtml(r) {
+  const rows = r.summary || [];
+  let h = '<div class="tbl-wrap" style="max-height:520px"><table><thead><tr>'
+    + '<th>场景</th><th>并发</th><th>out tok/s</th><th>TTFT avg s</th><th>TTFT last s</th>'
+    + '<th>prefill tok/s</th><th>decode tok/s</th><th>缓存态</th></tr></thead><tbody>';
+  for (const s of rows) {
+    h += '<tr><td class="mono">' + esc(s.case_key) + '</td><td>' + s.conc + '</td>'
+      + '<td>' + fmtN(s.out_tok_per_s, 1) + '</td>'
+      + '<td>' + fmtN(s.ttft_avg_s, 2) + '</td>'
+      + '<td>' + fmtN(s.ttft_last_s, 2) + '</td>'
+      + '<td>' + fmtN(s.prefill_tps, 0) + '</td>'
+      + '<td>' + fmtN(s.decode_tps, 1) + '</td>'
+      + '<td>' + esc(s.cache_state || '-') + '</td></tr>';
+  }
+  h += '</tbody></table></div>';
+  const errs = rows.filter(s => s.errors && Object.values(s.errors).some(v => v != null));
+  if (errs.length) {
+    h += '<div class="sub-t">模拟 vs 实测误差（该机最近实测同场景，绿=±10% 内）</div>';
+    h += '<div class="tbl-wrap"><table><thead><tr><th>场景</th><th>out</th><th>TTFT</th><th>prefill</th><th>decode</th></tr></thead><tbody>';
+    for (const s of errs) {
+      const cell = k => {
+        const v = s.errors[k];
+        if (v == null) return '<td>-</td>';
+        const cls = Math.abs(v) <= 10 ? ' class="ok-txt"' : (Math.abs(v) <= 25 ? '' : ' class="err-txt"');
+        return '<td' + cls + '>' + (v > 0 ? '+' : '') + fmtN(v, 1) + '%</td>';
+      };
+      h += '<tr><td class="mono">' + esc(s.case_key) + '</td>' + cell('out_tok_per_s') + cell('ttft_avg_s') + cell('prefill_tps') + cell('decode_tps') + '</tr>';
+    }
+    h += '</tbody></table></div>';
+  } else {
+    h += '<div class="alias-line">（该机无同场景实测数据，无误差对比）</div>';
+  }
+  return h;
+}
+
+function simChartsHtml(r) {
+  const has = (r.summary || []).some(s => s.conc != null);
+  if (!has) return '<div class="alias-line">（无曲线数据）</div>';
+  let h = '<div class="charts-tip" id="simChartTip"></div>';
+  for (const m of [['ttft', 'TTFT（s）'], ['prefill', 'prefill 速度（tok/s）'], ['decode', 'decode 速度（tok/s）']]) {
+    h += '<div class="chart-box"><div class="sub-t">' + m[1] + ' — 横轴：并发 N（实线=模拟，虚线=实测）</div>'
+      + '<div class="chart-svg" data-metric="' + m[0] + '" style="min-height:200px">加载中…</div></div>';
+  }
+  return h;
+}
+
+async function initSimCharts(r) {
+  for (const box of document.querySelectorAll('#spane-sc .chart-svg')) {
+    const metric = box.dataset.metric;
+    try {
+      const resp = await fetch('/api/sim/' + encodeURIComponent(r.id) + '/chart/' + metric);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      box.innerHTML = await resp.text();   /* 内联 SVG */
+    } catch (e) {
+      box.innerHTML = '<div class="err-box">曲线加载失败：' + esc(String(e)) + '</div>';
+    }
+  }
+}
+
+async function showSim(id) {
+  openSimModal();
+  $('sTitle').textContent = '模拟详情 · ' + id;
+  $('sSub').textContent = '加载中…';
+  ['so', 'ss', 'sc', 'sj'].forEach(t => $('spane-' + t).innerHTML = '');
+  simTab('so');
+  const j = await api('/api/sim/' + encodeURIComponent(id));
+  if (!j.ok) {
+    $('spane-so').innerHTML = '<div class="err-box">' + esc(j.error) + '</div>';
+    $('sSub').textContent = '';
+    return;
+  }
+  const r = j.run;
+  curSim = r;
+  const job = r.job || {};
+  $('sSub').textContent = r.alias + ' · ' + (r.collected_at || '') + ' · 状态 ' + r.status
+    + (job.status ? ' · 任务 ' + job.status : '');
+  $('spane-so').innerHTML = simProfileHtml(r);
+  $('spane-ss').innerHTML = simSummaryHtml(r);
+  $('spane-sc').innerHTML = simChartsHtml(r);
+  initSimCharts(r);
+  $('spane-sj').innerHTML = '<div class="out-head"><span>run 记录（含模型/硬件/版本档案与场景指标）</span>'
+    + '<button class="btn mini ghost" onclick="copyText(JSON.stringify(curSim,null,2),this)">复制</button></div>'
+    + '<pre class="out" style="max-height:60vh">' + jsonHtml(r) + '</pre>';
+}
+
+async function delSimRun(id) {
+  if (!(await askConfirm('删除模拟记录 ' + id + '？（仅删记录，不动实测数据）'))) return;
+  const j = await api('/api/sim/' + encodeURIComponent(id) + '/delete', {method: 'POST'});
+  if (j.ok) { toast('已删除 ' + id, 'ok'); loadSim(); }
+  else toast('删除失败: ' + j.error, 'err');
+}
+
 /* ---------- 事件绑定 ---------- */
 $('serverRows').addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
@@ -1380,6 +2092,13 @@ $('benchRows').addEventListener('click', e => {
   if (b.dataset.act === 'bview') showBench(b.dataset.id);
   else if (b.dataset.act === 'bdel') delBenchRun(b.dataset.id);
 });
+$('simRows').addEventListener('click', e => {
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  if (b.dataset.act === 'sview') showSim(b.dataset.id);
+  else if (b.dataset.act === 'sdel') delSimRun(b.dataset.id);
+});
+$('simTarget').addEventListener('change', simTargetInfo);
 $('aliasText').addEventListener('click', e => {
   const c = e.target.closest('.alias-chip');
   if (c) { $('aliasInput').value = c.dataset.alias; $('aliasInput').focus(); }
@@ -1391,10 +2110,29 @@ document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   if ($('confirmBack').classList.contains('open')) { cfDone(false); return; }
   if ($('benchModal').classList.contains('open')) { closeBenchModal(); return; }
+  if ($('simModal').classList.contains('open')) { closeSimModal(); return; }
   closeModal();
 });
 
+/* ---------- 主导航（一个功能一个 tab）---------- */
+const MAIN_TABS = [
+  ['reg', 'secReg'], ['collect', 'secCollect'], ['hist', 'secHist'],
+  ['bench', 'secBench'], ['sim', 'simSection']
+];
+function switchMain(name) {
+  if (!MAIN_TABS.some(t => t[0] === name)) name = 'reg';
+  MAIN_TABS.forEach(([key, secId]) => {
+    const sec = $(secId);
+    if (sec) sec.hidden = (key !== name);
+    const btn = $('mnav-btn-' + key);
+    if (btn) btn.classList.toggle('active', key === name);
+  });
+  try { localStorage.setItem('inferSotaMainTab', name); } catch (err) {}
+}
+
 refreshAll();
+loadSimTargets(); loadSimVersions(); loadSim();
+try { switchMain(localStorage.getItem('inferSotaMainTab') || 'reg'); } catch (err) { switchMain('reg'); }
 </script>
 </body>
 </html>
