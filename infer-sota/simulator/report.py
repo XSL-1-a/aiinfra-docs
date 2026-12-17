@@ -181,7 +181,8 @@ def chart_svg(sim_summary, measured_cases=None, metric="decode", width=W, height
                    "text-anchor='middle'>%d</text>" % (x, height - MB + 16, c))
     out.append("<text x='%d' y='%d' font-size='12' fill='#374151' text-anchor='middle'>%s</text>" % (
         (ML + width - MR) // 2, height - 8, "并发"))
-    out.append("<text x='14' y='%d' font-size='12' fill='#374151'>%s (%s)</text>" % (
+    out.append("<text transform='translate(20 %d) rotate(-90)' text-anchor='middle' "
+               "font-size='12' fill='#374151'>%s (%s)</text>" % (
         (MT + height - MB) // 2, _esc(m["label"]), m["unit"]))
     # 曲线（按新增前缀分组）
     for gi, (u, scs) in enumerate(sorted(groups.items())):
@@ -192,14 +193,15 @@ def chart_svg(sim_summary, measured_cases=None, metric="decode", width=W, height
         for sc in scs:
             v = sc.get(field)
             if v is not None:
-                pts.append((X(int(sc["conc"])), Y(v)))
+                pts.append((X(int(sc["conc"])), Y(v), int(sc["conc"]), float(v)))
         if pts:
             path = " ".join("%s%.1f,%.1f" % ("M" if i == 0 else "L", x, y)
-                            for i, (x, y) in enumerate(pts))
+                            for i, (x, y, _c, _v) in enumerate(pts))
             out.append("<path d='%s' fill='none' stroke='%s' stroke-width='2.2'/>" % (
                 path, color))
-            for x, y in pts:
-                out.append("<circle cx='%.1f' cy='%.1f' r='3' fill='%s'/>" % (x, y, color))
+            for x, y, c, v in pts:
+                out.append(_pt_svg(x, y, color, c, u, "模拟", v, m["unit"],
+                                   m["fmt"], filled=True))
         # 实测（虚线圆点）
         mpts = []
         for sc in scs:
@@ -209,15 +211,15 @@ def chart_svg(sim_summary, measured_cases=None, metric="decode", width=W, height
             v = mm.get(_measured_field(metric))
             if v is not None:
                 vv = float(v) * (0.001 if metric == "ttft" else 1.0)
-                mpts.append((X(int(sc["conc"])), Y(vv)))
+                mpts.append((X(int(sc["conc"])), Y(vv), int(sc["conc"]), vv))
         if mpts:
             path = " ".join("%s%.1f,%.1f" % ("M" if i == 0 else "L", x, y)
-                            for i, (x, y) in enumerate(mpts))
+                            for i, (x, y, _c, _v) in enumerate(mpts))
             out.append("<path d='%s' fill='none' stroke='%s' stroke-width='1.6' "
                        "stroke-dasharray='5,4' opacity='0.75'/>" % (path, color))
-            for x, y in mpts:
-                out.append("<circle cx='%.1f' cy='%.1f' r='2.6' fill='white' "
-                           "stroke='%s' stroke-width='1.6'/>" % (x, y, color))
+            for x, y, c, vv in mpts:
+                out.append(_pt_svg(x, y, color, c, u, "实测", vv, m["unit"],
+                                   m["fmt"], filled=False))
         # 图例
         ly = MT - 8
         lx = ML + gi * 210
@@ -233,6 +235,21 @@ def _measured_field(metric):
     """实测字段名（metrics 口径）：ttft→ttft_avg(ms)，其余同名。"""
     return {"ttft": "ttft_avg", "prefill": "prefill_tps",
             "decode": "decode_tps", "out": "out_tok_per_s"}.get(metric, metric)
+
+
+def _pt_svg(x, y, color, conc, uniq, stat, value, unit, fmt_nd, filled=True):
+    """数据点：g.pt 透明大热区 + 可见圆点 + <title>；data-* 供前端悬停详情
+    定位场景（与 benchmark/charts.py 的 g.pt 结构一致）。"""
+    dot_fill = color if filled else "white"
+    dot_stroke = "" if filled else " stroke='%s' stroke-width='1.6'" % color
+    return ("<g class='pt' data-conc='%d' data-unique='%d' data-stat='%s' "
+            "data-value='%.4g' data-unit='%s'>"
+            "<circle class='pt-hit' cx='%.1f' cy='%.1f' r='11' fill='rgba(0,0,0,0)'/>"
+            "<circle class='pt-dot' cx='%.1f' cy='%.1f' r='3.4' fill='%s'%s>"
+            "<title>并发=%d 新增=%d %s=%s %s</title></circle></g>"
+            % (conc, uniq, _esc(stat), value, _esc(unit), x, y, x, y,
+               dot_fill, dot_stroke, conc, uniq, _esc(stat),
+               _fmt(value, fmt_nd), _esc(unit)))
 
 
 def save_charts(run_row, out_dir, measured_cases=None):

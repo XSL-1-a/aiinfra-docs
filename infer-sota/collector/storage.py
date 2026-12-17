@@ -341,11 +341,14 @@ class Store:
             self._conn.commit()
 
     def list_bench_runs(self, alias=None, limit=20) -> list:
-        q = ("SELECT id, alias, collected_at, status, engine, summary, error,"
-             " started_at, finished_at FROM bench_runs")
+        q = ("SELECT b.id, b.alias, b.collected_at, b.status, b.engine, b.summary, b.error,"
+              " b.started_at, b.finished_at,"
+              " (SELECT c.gpu_count FROM collections c WHERE c.alias = b.alias"
+              "  AND c.gpu_count IS NOT NULL ORDER BY c.collected_at DESC LIMIT 1) AS gpu_count"
+              " FROM bench_runs b")
         args = []
         if alias:
-            q += " WHERE alias=?"
+            q += " WHERE b.alias=?"
             args.append(alias)
         q += " ORDER BY id DESC LIMIT ?"
         args.append(int(limit))

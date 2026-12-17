@@ -287,18 +287,82 @@ async def main_async(opt):
         uniq_target = max(1, opt.in_tokens - opt.prefix_tokens)
         prefix_target = max(0, opt.prefix_tokens)
 
+        # tokenize / detokenize 路径候选：标准 vLLM OpenAI 端点是 /tokenize、/detokenize，
+        # 部分前端额外挂 /v1/tokenize。Rust 前端（VLLM_USE_RUST_FRONTEND=1）只有
+        # /tokenize，/v1/tokenize 返回 404 —— 拿不到就换下一个候选，避免语料校准
+        # 整体失败（失败时共享前缀不会被裁剪，实测输入会比目标多出上万个 token）。
+        TOKENIZE_PATHS = ("/v1/tokenize", "/tokenize")
+        DETOKENIZE_PATHS = ("/detokenize", "/v1/detokenize")
+        # 探测用极小 payload：必须小！Rust 前端对未知路由会在**未读完请求体**时
+        # 直接回 404 并 RST 连接，aiohttp 仍把这条"已完成"的连接放回 keep-alive
+        # 池；之后复用它写大 body 会抛 ClientOSError("Can not write request body")。
+        # 用小 body 探测则服务端能读完，连接干净，后续大 body 正常。
+        TOKENIZE_PROBE = {"model": model, "prompt": "hi"}
+        DETOKENIZE_PROBE = {"model": model, "tokens": [1, 2, 3]}
+        _path_cache = {}
+
+        async def _probe_path(paths, probe_payload):
+            """用极小 payload 探测候选路径，返回第一个 200 的路径（结果缓存）。
+
+            避免把大语料 body 打到会 404 的路径上而污染连接池。
+            """
+            if paths in _path_cache:
+                return _path_cache[paths]
+            found = None
+            for p in paths:
+                try:
+                    async with session.post(
+                            base + p, json=probe_payload,
+                            timeout=aiohttp.ClientTimeout(total=30)) as r:
+                        await r.read()
+                        if r.status == 200:
+                            found = p
+                            break
+                except Exception:
+                    continue
+            _path_cache[paths] = found
+            return found
+
+        async def _post_json(paths, payload, timeout, probe=None):
+            """依次 POST 候选路径 -> (第一个 200 的 JSON, 命中的路径)；全失败 -> (None, 原因)。
+
+            probe 给出时先探活定路径，只对可用路径发真实（大）payload；
+            写 body 被中断（脏 keep-alive 连接）时退避重试并强制新建连接。
+            """
+            why = None
+            if probe is not None:
+                hit = await _probe_path(paths, probe)
+                order = [hit] if hit else list(paths)
+            else:
+                order = list(paths)
+            for p in order:
+                for attempt in range(3):
+                    hdrs = {"Connection": "close"} if attempt else None
+                    try:
+                        async with session.post(
+                                base + p, json=payload, headers=hdrs,
+                                timeout=aiohttp.ClientTimeout(total=timeout)) as r:
+                            if r.status != 200:
+                                why = "HTTP %d %s" % (r.status, p)
+                                break            # 路由级失败，换下一个路径
+                            try:
+                                return json.loads(await r.text()), p
+                            except ValueError:
+                                why = "non-JSON 200 %s" % p
+                                break
+                    except Exception as e:
+                        why = "%r %s" % (e, p)
+                        await asyncio.sleep(0.5 * (attempt + 1))
+            return None, why
+
         async def count_tokens(text):
-            try:
-                async with session.post(base + "/v1/tokenize",
-                                        json={"model": model, "prompt": text},
-                                        timeout=aiohttp.ClientTimeout(total=60)) as r:
-                    if r.status == 200:
-                        ids = json.loads(await r.text()).get("tokens") or []
-                        if ids:
-                            cal["method"] = "tokenize"
-                            return len(ids)
-            except Exception:
-                pass
+            d, _why = await _post_json(TOKENIZE_PATHS,
+                                       {"model": model, "prompt": text}, 60,
+                                       probe=TOKENIZE_PROBE)
+            ids = (d or {}).get("tokens") or []
+            if ids:
+                cal["method"] = "tokenize"
+                return len(ids)
             try:
                 async with session.post(url, json={"model": model, "prompt": text,
                                                    "max_tokens": 1, "temperature": 0},
@@ -314,29 +378,19 @@ async def main_async(opt):
             return None
 
         async def tokenize_ids(text):
-            try:
-                async with session.post(base + "/v1/tokenize",
-                                        json={"model": model, "prompt": text},
-                                        timeout=aiohttp.ClientTimeout(total=120)) as r:
-                    if r.status == 200:
-                        ids = json.loads(await r.text()).get("tokens") or []
-                        if ids:
-                            return ids
-            except Exception:
-                pass
-            return None
+            d, _why = await _post_json(TOKENIZE_PATHS,
+                                       {"model": model, "prompt": text}, 120,
+                                       probe=TOKENIZE_PROBE)
+            ids = (d or {}).get("tokens") or []
+            return ids if ids else None
 
         async def detokenize(ids):
-            try:
-                async with session.post(base + "/detokenize",
-                                        json={"model": model, "tokens": ids},
-                                        timeout=aiohttp.ClientTimeout(total=60)) as r:
-                    if r.status == 200:
-                        d = json.loads(await r.text())
-                        return d.get("prompt") if d.get("prompt") is not None else d.get("text")
-            except Exception:
-                pass
-            return None
+            d, _why = await _post_json(DETOKENIZE_PATHS,
+                                       {"model": model, "tokens": ids}, 60,
+                                       probe=DETOKENIZE_PROBE)
+            if not d:
+                return None
+            return d.get("prompt") if d.get("prompt") is not None else d.get("text")
 
         async def fit_corpus_prefix(text, target):
             """真实语料共享前缀：先校准（服务端实测 token 数），超过目标则削掉多的。

@@ -179,24 +179,6 @@ main { max-width: 1400px; margin: 0 28px 0 254px; padding: 20px 0 90px; }
   main { margin: 0 auto; }
 }
 
-/* ── 统计卡 ───────────────────────────────────────── */
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(196px, 1fr)); gap: 13px;
-  margin-bottom: 22px; }
-.stat { position: relative; display: flex; align-items: center; gap: 13px;
-  background: linear-gradient(180deg, var(--panel), var(--panel2)); border: 1px solid var(--line);
-  border-radius: var(--rad); padding: 14px 16px; overflow: hidden;
-  transition: transform .18s, border-color .18s, box-shadow .18s; }
-.stat::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
-  background: var(--sc, var(--acc)); }
-.stat:hover { transform: translateY(-2px); border-color: var(--line2); box-shadow: var(--shadow-md); }
-.stat-ico { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center;
-  background: var(--scb, var(--acc-soft)); color: var(--sc, var(--acc)); flex: none; }
-.stat-ico svg { width: 19px; height: 19px; }
-.stat .num { font-size: 24px; font-weight: 700; letter-spacing: .3px; line-height: 1.2;
-  font-variant-numeric: tabular-nums; }
-.stat .num.txt { font-size: 13.5px; font-weight: 600; }
-.stat .lbl { color: var(--dim); font-size: 11.5px; margin-top: 2px; }
-
 /* ── 页面头 ───────────────────────────────────────── */
 .page { animation: fadeUp .28s ease; }
 @keyframes fadeUp { from { opacity: 0; transform: translateY(7px); } }
@@ -353,6 +335,26 @@ pre.out { background: var(--panel2); border: 1px solid var(--line); border-radiu
   pointer-events: none; font-variant-numeric: tabular-nums; }
 #benchTip.show { display: block; }
 
+/* ── 记录列表：筛选 / 批量删除 / 分页 ────────────────── */
+.filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  margin: 12px 0 8px; }
+.filter-bar .f-q { flex: 1 1 220px; min-width: 180px; }
+.filter-bar select { width: auto; min-width: 120px; }
+.f-count { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums;
+  white-space: nowrap; }
+.batch-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+th.col-ck, td.col-ck { width: 30px; text-align: center; padding-left: 6px; padding-right: 2px; }
+tr.sel { background: var(--panel3); }
+.pager { display: flex; gap: 5px; align-items: center; flex-wrap: wrap;
+  margin-top: 10px; font-size: 12.5px; color: var(--dim); }
+.pager .pg-btn { min-width: 27px; height: 27px; padding: 0 7px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--txt);
+  font: inherit; cursor: pointer; transition: .15s; }
+.pager .pg-btn:hover:not(:disabled) { border-color: var(--acc); color: var(--acc); }
+.pager .pg-btn:disabled { opacity: .4; cursor: default; }
+.pager .pg-dots { padding: 0 2px; color: var(--dim); }
+.pager .pg-info { margin-right: 6px; font-variant-numeric: tabular-nums; }
+
 /* ── JSON 高亮 ────────────────────────────────────── */
 .j-key { color: #0369a1; } .j-str { color: #15803d; } .j-num { color: #b45309; }
 .j-bool { color: #6d28d9; } .j-null { color: #be185d; }
@@ -499,9 +501,7 @@ details.report pre { margin: 0; border: none; border-radius: 0; max-height: 420p
 @media (max-width: 1100px) {
   main { margin: 0 20px 0 250px; }
 }
-@media (max-width: 960px) { .stats { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 640px) {
-  .stats { grid-template-columns: 1fr; }
   .topbar { padding: 10px 14px; } main { padding: 14px 0 70px; }
   .card { padding: 15px; } .dbchip { display: none; }
   .form-grid { grid-template-columns: 1fr 1fr; }
@@ -564,29 +564,6 @@ try {
       <span class="nav-txt">vLLM 模拟</span><span class="nav-badge" id="badgeSim"></span></button>
     <div class="side-cap">infer-sota · GPU 采集与模拟控制台</div>
   </nav>
-
-  <div class="stats">
-    <div class="stat" style="--sc:#2563eb;--scb:rgba(37,99,235,.1)">
-      <div class="stat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></div>
-      <div><div class="num" id="stServers">–</div><div class="lbl">已注册服务器</div></div>
-    </div>
-    <div class="stat" style="--sc:#0891b2;--scb:rgba(8,145,178,.1)">
-      <div class="stat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
-      <div><div class="num" id="stCollections">–</div><div class="lbl">累计采集次数</div></div>
-    </div>
-    <div class="stat" style="--sc:#059669;--scb:rgba(5,150,105,.1)">
-      <div class="stat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg></div>
-      <div><div class="num" id="stGpus">–</div><div class="lbl">GPU 总数（最近一次）</div></div>
-    </div>
-    <div class="stat" style="--sc:#d97706;--scb:rgba(217,119,6,.1)">
-      <div class="stat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
-      <div><div class="num txt" id="stLast">–</div><div class="lbl">最近采集</div></div>
-    </div>
-    <div class="stat" style="--sc:#7c3aed;--scb:rgba(124,58,237,.1)">
-      <div class="stat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h4V10H3zM10 20h4V4h-4zM17 20h4v-7h-4z"/></svg></div>
-      <div><div class="num" id="stBench">–</div><div class="lbl">vLLM 压测记录</div></div>
-    </div>
-  </div>
 
   <section class="page" id="secReg">
     <div class="page-head">
@@ -719,6 +696,24 @@ try {
         <span id="benchStatus" class="status"></span>
       </div>
       <div class="alias-line">场景 = 128k 共享前缀（预热 1 发建缓存，不计入统计）+ 新增前缀 2k/4.5k，输出=新增输入×1/4（512/1152）；并发 8~128，num=2×并发（32~128 自动夹取）；采集 TTFT / prefill 速度 / decode 速度曲线（平均+p95 慢尾：速度 p95 = 95% 请求 ≥ 该值），详情「曲线图」查看；客户端跑在 vLLM 所在环境（docker 容器内优先），回环地址压测无网络噪声</div>
+      <div class="filter-bar">
+        <input id="benchFq" class="f-q mono" placeholder="关键词：ID / 主机 / 模型 / 状态 / vLLM 版本" oninput="onListFilter('bench')">
+        <select id="benchFg" onchange="onListFilter('bench')"><option value="">GPU：全部</option></select>
+        <select id="benchFm" onchange="onListFilter('bench')"><option value="">模型：全部</option></select>
+        <select id="benchFt" onchange="onListFilter('bench')">
+          <option value="">时间：全部</option>
+          <option value="today">今天</option>
+          <option value="3d">近 3 天</option>
+          <option value="7d">近 7 天</option>
+          <option value="30d">近 30 天</option>
+        </select>
+        <button class="btn mini ghost" onclick="resetListFilter('bench')">重置</button>
+        <span class="f-count" id="benchCount"></span>
+      </div>
+      <div class="batch-bar">
+        <button class="btn mini danger-ghost" id="benchBatchDel" onclick="batchDelete('bench')" disabled>批量删除</button>
+        <span class="f-count" id="benchSelInfo"></span>
+      </div>
       <div id="benchOutWrap" hidden>
         <div class="out-head"><span>压测日志（实时滚动）</span>
           <button class="btn mini ghost" onclick="copyText(benchLogText,this)">复制</button></div>
@@ -726,11 +721,12 @@ try {
       </div>
       <div class="tbl-wrap">
         <table>
-          <thead><tr><th>压测 ID</th><th>主机</th><th>时间</th><th>状态</th><th>模式</th><th>vLLM</th>
+          <thead><tr><th class="col-ck"><input type="checkbox" id="benchAll" onclick="toggleAllRows('bench')"></th><th>压测 ID</th><th>主机</th><th>GPU</th><th>时间</th><th>状态</th><th>模式</th><th>vLLM</th>
             <th>模型</th><th>场景</th><th style="width:150px">操作</th></tr></thead>
           <tbody id="benchRows"></tbody>
         </table>
       </div>
+      <div class="pager" id="benchPager"></div>
     </div>
   </section>
 
@@ -740,7 +736,6 @@ try {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg></span>
       <div class="ph-txt">
         <h1>vLLM 模拟测试</h1>
-        <p>不发请求，用采集硬件数据 + 模型 config 解析推演该模型该机器的 benchmark 成绩（校准因子按目标拟合/迁移）。</p>
       </div>
     </div>
     <div class="card">
@@ -779,8 +774,24 @@ try {
         <button class="btn ghost" id="simCalBtn" onclick="simCalibrate()" title="用该机实测 bench 场景校准模拟因子（落库）">校准此机</button>
         <span id="simStatus" class="status"></span>
       </div>
-      <div class="alias-line" id="simTargetInfo">目标机信息加载中…</div>
-      <div class="alias-line">原理：decode 瓶颈 = 显存带宽（权重 + 逐序列 KV 全上下文 + 注意力二次项）；TTFT = 位置排队（与新增输入严格线性）× prefill 速度；连续 batching + 前缀缓存块共享；KV 池容量逐出慢化。校准因子按目标（硬件|模型|版本簇）从该机实测 bench 场景拟合，无实测时迁移同簇校准。详见 docs/sim_principles.html</div>
+      <div class="filter-bar">
+        <input id="simFq" class="f-q mono" placeholder="关键词：ID / 主机 / 模型 / 状态 / GPU" oninput="onListFilter('sim')">
+        <select id="simFg" onchange="onListFilter('sim')"><option value="">GPU：全部</option></select>
+        <select id="simFm" onchange="onListFilter('sim')"><option value="">模型：全部</option></select>
+        <select id="simFt" onchange="onListFilter('sim')">
+          <option value="">时间：全部</option>
+          <option value="today">今天</option>
+          <option value="3d">近 3 天</option>
+          <option value="7d">近 7 天</option>
+          <option value="30d">近 30 天</option>
+        </select>
+        <button class="btn mini ghost" onclick="resetListFilter('sim')">重置</button>
+        <span class="f-count" id="simCount"></span>
+      </div>
+      <div class="batch-bar">
+        <button class="btn mini danger-ghost" id="simBatchDel" onclick="batchDelete('sim')" disabled>批量删除</button>
+        <span class="f-count" id="simSelInfo"></span>
+      </div>
       <div id="simOutWrap" hidden>
         <div class="out-head"><span>模拟日志（实时滚动）</span>
           <button class="btn mini ghost" onclick="copyText(simLogText,this)">复制</button></div>
@@ -788,11 +799,12 @@ try {
       </div>
       <div class="tbl-wrap">
         <table>
-          <thead><tr><th>模拟 ID</th><th>主机</th><th>时间</th><th>状态</th><th>模型</th>
-            <th>硬件</th><th>场景</th><th style="width:150px">操作</th></tr></thead>
+          <thead><tr><th class="col-ck"><input type="checkbox" id="simAll" onclick="toggleAllRows('sim')"></th><th>模拟 ID</th><th>主机</th><th>GPU</th><th>时间</th><th>状态</th><th>模型</th>
+            <th>场景</th><th style="width:150px">操作</th></tr></thead>
           <tbody id="simRows"></tbody>
         </table>
       </div>
+      <div class="pager" id="simPager"></div>
     </div>
   </section>
 
@@ -1071,18 +1083,7 @@ function renderHistory() {
   }).join('') || emptyRow(9, q ? '没有匹配的采集记录' : '暂无采集记录',
                            q ? '换个关键词试试' : '到上方选择主机「开始采集」');
 }
-async function loadStats() {
-  const j = await api('/api/stats');
-  if (!j.ok) return;
-  countUp($('stServers'), j.servers);
-  countUp($('stCollections'), j.collections);
-  countUp($('stGpus'), j.gpus_last);
-  countUp($('stBench'), j.bench_runs);
-  const el = $('stLast');
-  if (j.last_time === '-') { el.textContent = '–'; el.title = ''; }
-  else { el.textContent = j.last_alias + ' · ' + relTime(j.last_time); el.title = j.last_time; }
-}
-function refreshAll() { loadAliases(); loadServers(); loadHistory(); loadStats(); loadBench(); loadSim(); loadSimTargets(); }
+function refreshAll() { loadAliases(); loadServers(); loadHistory(); loadBench(); loadSim(); loadSimTargets(); }
 
 /* ---------- 注册 ---------- */
 async function register() {
@@ -1431,6 +1432,7 @@ async function delCollection(id) {
 
 /* ---------- vLLM 基准测试 ---------- */
 let benchData = [], benchJobs = {}, benchLogText = '', benchTimer = null, curBench = null;
+let simData = [];
 
 async function loadBench() {
   $('benchRows').innerHTML = skeletonRows(9);
@@ -1456,25 +1458,232 @@ function patchSummaryTag(pat) {
     + ((p.modified_files || []).length ? '，改动 ' + p.modified_files.length : '，一致');
   return '-';
 }
-function renderBench() {
-  $('benchRows').innerHTML = benchData.map(r => {
-    const e = r.engine || {}, v = e.version || {};
-    const nCases = (r.summary || []).length;
-    return `<tr>
-      <td><a class="idlink" data-act="bview" data-id="${esc(r.id)}">${esc(r.id)}</a></td>
-      <td><b>${esc(r.alias)}</b></td>
-      <td class="muted" title="${esc(r.collected_at)}">${relTime(r.collected_at)}</td>
-      <td>${statusTag(r.status)}</td>
-      <td><span class="tag mode">${esc(e.mode || '-')}</span></td>
-      <td class="mono">${esc(v.vllm || '-')}</td>
-      <td class="mono" title="${esc(e.model_served || '')}">${esc(e.model_served || '-')}</td>
-      <td>${nCases || '-'}</td>
-      <td><div class="ops">
-        <button class="btn mini" data-act="bview" data-id="${esc(r.id)}">详情</button>
-        <button class="btn mini danger-ghost" data-act="bdel" data-id="${esc(r.id)}">删除</button>
-      </div></td>
-    </tr>`;
-  }).join('') || emptyRow(9, '暂无压测记录', '上方选择主机「开始压测」，或先 dry 看引擎档案');
+/* ---------- 记录列表统一逻辑：筛选 / 批量删除 / 分页（bench 与 sim 共用） ---------- */
+const LIST_STATE = {
+  bench: { page: 1, q: '', gpu: '', model: '', time: '', sel: new Set() },
+  sim: { page: 1, q: '', gpu: '', model: '', time: '', sel: new Set() },
+};
+const LIST_VIEW = {
+  bench: { tbody: 'benchRows', all: 'benchAll', pager: 'benchPager', q: 'benchFq',
+           gpu: 'benchFg', model: 'benchFm', time: 'benchFt',
+           count: 'benchCount', selInfo: 'benchSelInfo', batch: 'benchBatchDel',
+           cols: 11, delUrl: id => '/api/bench/' + encodeURIComponent(id) + '/delete',
+           delConfirm: id => '删除压测记录 ' + id + ' ？将连同其全部场景数据与轨迹文件一起删除，不可恢复。' },
+  sim: { tbody: 'simRows', all: 'simAll', pager: 'simPager', q: 'simFq',
+         gpu: 'simFg', model: 'simFm', time: 'simFt',
+         count: 'simCount', selInfo: 'simSelInfo', batch: 'simBatchDel',
+         cols: 9, delUrl: id => '/api/sim/' + encodeURIComponent(id) + '/delete',
+         delConfirm: id => '删除模拟记录 ' + id + '？（仅删记录，不动实测数据）' },
+};
+const TIME_DAYS = { today: 1, '3d': 3, '7d': 7, '30d': 30 };
+let simJobsCache = {};
+
+function benchGpuOf(r) {
+  if (r.gpu_count != null) return r.gpu_count;
+  const hw = r.hardware || {};
+  return hw.gpu_count != null ? hw.gpu_count : '-';
+}
+function benchGpuTitle(r) {
+  const hw = r.hardware || {};
+  return hw.gpu_name ? (hw.gpu_count + '× ' + hw.gpu_name) : '';
+}
+function benchModelOf(r) { return ((r.engine || {}).model_served || ''); }
+
+function listFiltered(kind) {
+  const st = LIST_STATE[kind];
+  let rows = (kind === 'bench' ? benchData : simData) || [];
+  const q = st.q.trim().toLowerCase();
+  if (q) rows = rows.filter(r =>
+    (r.id || '').toLowerCase().includes(q)
+    || (r.alias || '').toLowerCase().includes(q)
+    || (r.status || '').toLowerCase().includes(q)
+    || benchModelOf(r).toLowerCase().includes(q)
+    || String(((r.engine || {}).version || {}).vllm || '').toLowerCase().includes(q)
+    || String(benchGpuOf(r)).toLowerCase().includes(q));
+  if (st.gpu) rows = rows.filter(r => String(benchGpuOf(r)) === st.gpu);
+  if (st.model) rows = rows.filter(r => benchModelOf(r) === st.model);
+  const days = TIME_DAYS[st.time];
+  if (days) {
+    const cut = Date.now() - days * 86400e3;
+    rows = rows.filter(r => {
+      const t = Date.parse(String(r.collected_at || '').replace(' ', 'T'));
+      return !isNaN(t) && t >= cut;
+    });
+  }
+  return rows;
+}
+
+function renderBench() { renderListTable('bench'); }
+
+function renderListTable(kind) {
+  const cfg = LIST_VIEW[kind], st = LIST_STATE[kind];
+  const rows = listFiltered(kind);
+  const ids = rows.map(r => r.id);
+  [...st.sel].forEach(id => { if (!ids.includes(id)) st.sel.delete(id); });
+  const per = 5, pages = Math.max(1, Math.ceil(rows.length / per));
+  if (st.page > pages) st.page = pages;
+  const view = rows.slice((st.page - 1) * per, st.page * per);
+  const c = $(cfg.count);
+  if (c) c.textContent = rows.length + ' / ' + (kind === 'bench' ? benchData.length : (simData || []).length) + ' 条';
+  const tb = $(cfg.tbody);
+  if (!rows.length) {
+    tb.innerHTML = emptyRow(cfg.cols, kind === 'bench' ? '暂无压测记录' : '尚无模拟记录',
+      kind === 'bench' ? '上方选择主机「开始压测」，或先 dry 看引擎档案'
+        : '选目标机 + 模型来源后点「一键模拟」');
+  } else {
+    tb.innerHTML = kind === 'bench' ? view.map(benchRowHtml).join('') : view.map(simRowHtml).join('');
+  }
+  const all = $(cfg.all);
+  if (all) { all.checked = view.length > 0 && view.every(r => st.sel.has(r.id)); all.indeterminate = !all.checked && view.some(r => st.sel.has(r.id)); }
+  updateListUi(kind);
+  renderPager(kind);
+  fillListFilters(kind);
+}
+
+function benchRowHtml(r) {
+  const e = r.engine || {}, v = e.version || {};
+  const nCases = (r.summary || []).length;
+  const gpu = benchGpuOf(r);
+  return '<tr' + (LIST_STATE.bench.sel.has(r.id) ? ' class="sel"' : '') + '>'
+    + '<td class="col-ck"><input type="checkbox" data-ck="bench" data-id="' + esc(r.id) + '"'
+    + (LIST_STATE.bench.sel.has(r.id) ? ' checked' : '') + '></td>'
+    + '<td><a class="idlink" data-act="bview" data-id="' + esc(r.id) + '">' + esc(r.id) + '</a></td>'
+    + '<td><b>' + esc(r.alias) + '</b></td>'
+    + '<td class="mono" title="' + esc(benchGpuTitle(r)) + '">' + esc(gpu) + '</td>'
+    + '<td class="muted" title="' + esc(r.collected_at) + '">' + relTime(r.collected_at) + '</td>'
+    + '<td>' + statusTag(r.status) + '</td>'
+    + '<td><span class="tag mode">' + esc(e.mode || '-') + '</span></td>'
+    + '<td class="mono">' + esc(v.vllm || '-') + '</td>'
+    + '<td class="mono" title="' + esc(e.model_served || '') + '">' + esc(e.model_served || '-') + '</td>'
+    + '<td>' + (nCases || '-') + '</td>'
+    + '<td><div class="ops">'
+    + '<button class="btn mini" data-act="bview" data-id="' + esc(r.id) + '">详情</button>'
+    + '<button class="btn mini danger-ghost" data-act="bdel" data-id="' + esc(r.id) + '">删除</button>'
+    + '</div></td></tr>';
+}
+
+function simRowHtml(r) {
+  const job = simJobsCache[r.id];
+  const sc = r.summary || [];
+  const hw = r.hardware || {};
+  const gpu = benchGpuOf(r);
+  const st = LIST_STATE.sim;
+  return '<tr' + (st.sel.has(r.id) ? ' class="sel"' : '') + '>'
+    + '<td class="col-ck"><input type="checkbox" data-ck="sim" data-id="' + esc(r.id) + '"'
+    + (st.sel.has(r.id) ? ' checked' : '') + '></td>'
+    + '<td><a class="idlink" data-act="sview" data-id="' + esc(r.id) + '">' + esc(r.id) + '</a></td>'
+    + '<td>' + esc(r.alias || '-') + '</td>'
+    + '<td class="mono" title="' + esc(benchGpuTitle(r)) + '">' + esc(gpu) + '</td>'
+    + '<td title="' + esc(r.collected_at || '') + '">' + relTime(r.collected_at) + '</td>'
+    + '<td><span class="' + (SIM_STATUS[r.status] || 'tag') + '">' + esc(r.status) + '</span>'
+    + (job && job.status === 'running' ? ' <span class="spin"></span>' : '') + '</td>'
+    + '<td title="' + esc((r.model || {}).name || '') + '">' + esc(((r.model || {}).name || '-').slice(0, 22)) + '</td>'
+    + '<td>' + sc.length + '</td>'
+    + '<td><button class="btn mini" data-act="sview" data-id="' + esc(r.id) + '">详情</button>'
+    + '<button class="btn mini danger-ghost" data-act="sdel" data-id="' + esc(r.id) + '">删除</button></td>'
+    + '</tr>';
+}
+
+function onListFilter(kind) {
+  const st = LIST_STATE[kind], cfg = LIST_VIEW[kind];
+  st.q = $(cfg.q).value;
+  st.gpu = $(cfg.gpu).value;
+  st.model = $(cfg.model).value;
+  st.time = $(cfg.time).value;
+  st.page = 1;
+  renderListTable(kind);
+}
+
+function resetListFilter(kind) {
+  const st = LIST_STATE[kind], cfg = LIST_VIEW[kind];
+  ['q', 'gpu', 'model', 'time'].forEach(k => st[k] = '');
+  [cfg.q, cfg.gpu, cfg.model, cfg.time].forEach(id => { const el = $(id); if (el) el.value = ''; });
+  st.page = 1;
+  renderListTable(kind);
+}
+
+function toggleAllRows(kind) {
+  const st = LIST_STATE[kind];
+  const view = listFiltered(kind).slice((st.page - 1) * 5, st.page * 5);
+  const on = $(LIST_VIEW[kind].all).checked;
+  view.forEach(r => { if (on) st.sel.add(r.id); else st.sel.delete(r.id); });
+  renderListTable(kind);
+}
+
+function updateListUi(kind) {
+  const st = LIST_STATE[kind], cfg = LIST_VIEW[kind];
+  const n = st.sel.size;
+  const info = $(cfg.selInfo), btn = $(cfg.batch);
+  if (info) info.textContent = n ? '已选 ' + n + ' 条' : '';
+  if (btn) { btn.disabled = n === 0; btn.textContent = n ? '批量删除（' + n + '）' : '批量删除'; }
+}
+
+function renderPager(kind) {
+  const st = LIST_STATE[kind], cfg = LIST_VIEW[kind];
+  const rows = listFiltered(kind);
+  const pages = Math.max(1, Math.ceil(rows.length / 5));
+  const el = $(cfg.pager);
+  if (!el) return;
+  if (rows.length <= 5) { el.innerHTML = ''; return; }
+  const btn = (label, p, dis, act) => '<button class="pg-btn" data-pg="' + p + '"' + (dis ? ' disabled' : '')
+    + (act ? ' data-pgact="' + act + '"' : '') + '>' + label + '</button>';
+  let h = '<span class="pg-info">第 ' + st.page + ' / ' + pages + ' 页 · 共 ' + rows.length + ' 条</span>';
+  h += btn('«', 0, st.page <= 1, 'prev');
+  for (let p = 1; p <= pages; p++) {
+    if (pages > 7 && Math.abs(p - st.page) > 2 && p !== 1 && p !== pages) {
+      if (p === 2 || p === pages - 1) h += '<span class="pg-dots">…</span>';
+      continue;
+    }
+    h += btn(p, p, p === st.page, 'go');
+  }
+  h += btn('»', 0, st.page >= pages, 'next');
+  el.innerHTML = h;
+}
+
+function goPage(kind, p) {
+  const st = LIST_STATE[kind];
+  const pages = Math.max(1, Math.ceil(listFiltered(kind).length / 5));
+  st.page = Math.min(Math.max(1, p), pages);
+  renderListTable(kind);
+}
+
+async function batchDelete(kind) {
+  const st = LIST_STATE[kind], cfg = LIST_VIEW[kind];
+  const ids = [...st.sel];
+  if (!ids.length) return;
+  if (!(await askConfirm((kind === 'bench' ? '批量删除 ' + ids.length + ' 条压测记录？' : '批量删除 ' + ids.length + ' 条模拟记录？')
+    + '将连同其场景数据一起删除，不可恢复。', '删除'))) return;
+  let ok = 0, fail = 0;
+  for (const id of ids) {
+    try {
+      const j = await api(cfg.delUrl(id), { method: 'POST' });
+      if (j.ok) ok++; else fail++;
+    } catch (e) { fail++; }
+  }
+  st.sel.clear();
+  toast((ok ? '已删除 ' + ok + ' 条' : '') + (fail ? '，失败 ' + fail + ' 条' : ''), fail ? 'err' : 'ok');
+  if (kind === 'bench') loadBench(); else loadSim();
+}
+
+function fillListFilters(kind) {
+  const src = kind === 'bench' ? benchData : (simData || []);
+  const gpuSet = new Set(), modelSet = new Set();
+  src.forEach(r => {
+    const g = benchGpuOf(r);
+    if (g !== '-') gpuSet.add(String(g));
+    const m = benchModelOf(r);
+    if (m) modelSet.add(m);
+  });
+  const fill = (id, cur, opts, label) => {
+    const el = $(id);
+    if (!el) return;
+    const html = '<option value="">' + label + '：全部</option>'
+      + [...opts].sort().map(o => '<option value="' + esc(o) + '">' + esc(o) + '</option>').join('');
+    if (el.innerHTML !== html) el.innerHTML = html;
+    el.value = [...opts].includes(cur) ? cur : '';
+  };
+  fill(LIST_VIEW[kind].gpu, LIST_STATE[kind].gpu, gpuSet, 'GPU');
+  fill(LIST_VIEW[kind].model, LIST_STATE[kind].model, modelSet, '模型');
 }
 async function pollBenchJob() {
   const j = await api('/api/bench?limit=1');
@@ -1777,23 +1986,6 @@ async function loadSimTargets() {
   if (prev) sel.value = prev;
   $('simModelList').innerHTML = modelChips.map(a =>
     '<option value="' + esc(a) + '">该机已部署模型</option>').join('');
-  simTargetInfo();
-}
-
-function simTargetInfo() {
-  const alias = $('simTarget').value;
-  if (alias === '__custom__') {
-    $('simTargetInfo').textContent = '自定义硬件：在下方 JSON 输入硬件档案（如 {"gpu_count":8,"gpu_name":"RTX 4090","gpu_mem_gb":48}）';
-    return;
-  }
-  const t = (simTargetsCache || []).find(x => x.alias === alias);
-  if (!t) { $('simTargetInfo').textContent = '目标机信息加载中…'; return; }
-  const cal = (t.calibrations || [])[0];
-  $('simTargetInfo').innerHTML = esc(alias) + ' @ ' + esc(t.host || '-')
-    + '（' + esc(t.mode || '-') + '，' + esc(t.status || '-') + '）'
-    + ' · 采集数据: ' + (t.has_collection ? '✓' : '✗（先采集）')
-    + ' · 已部署模型: ' + esc(t.deployed_model || '—')
-    + ' · 校准: ' + (cal ? '✓ ' + esc(cal.model_name || '') + '（误差 ' + fmtN(cal.fit_error, 1) + '%，' + cal.n_scenes + ' 场景）' : '未校准');
 }
 
 let simTargetsCache = null;
@@ -1805,32 +1997,12 @@ async function loadSimVersions() {
 }
 
 async function loadSim() {
-  const j = await api('/api/sim?limit=30');
-  const tb = $('simRows');
-  if (!j.ok) { tb.innerHTML = emptyRow(8, '加载失败', j.error); return; }
+  const j = await api('/api/sim?limit=50');
+  if (!j.ok) { $('simRows').innerHTML = emptyRow(9, '加载失败', j.error); return; }
   setBadge('badgeSim', (j.runs || []).length);
-  const jobs = j.jobs || {};
-  if (!j.runs.length) {
-    tb.innerHTML = emptyRow(8, '尚无模拟记录', '选目标机 + 模型来源后点「一键模拟」');
-    return;
-  }
-  tb.innerHTML = j.runs.map(r => {
-    const mp = r.model || {}, hw = r.hardware || {};
-    const job = jobs[r.id];
-    const sc = r.summary || [];
-    return '<tr>'
-      + '<td><a class="idlink" data-act="sview" data-id="' + esc(r.id) + '">' + esc(r.id) + '</a></td>'
-      + '<td>' + esc(r.alias || '-') + '</td>'
-      + '<td>' + esc(r.collected_at || '-') + '</td>'
-      + '<td><span class="' + (SIM_STATUS[r.status] || 'tag') + '">' + esc(r.status) + '</span>'
-      +   (job && job.status === 'running' ? ' <span class="spin"></span>' : '') + '</td>'
-      + '<td title="' + esc(mp.name || '') + '">' + esc((mp.name || '-').slice(0, 22)) + '</td>'
-      + '<td>' + esc(hw.alias || '-') + '</td>'
-      + '<td>' + sc.length + '</td>'
-      + '<td><button class="btn mini" data-act="sview" data-id="' + esc(r.id) + '">详情</button>'
-      +   '<button class="btn mini danger-ghost" data-act="sdel" data-id="' + esc(r.id) + '">删除</button></td>'
-      + '</tr>';
-  }).join('');
+  simData = j.runs || [];
+  simJobsCache = j.jobs || {};
+  renderListTable('sim');
   const calBox = j.calibrations || [];
   if (calBox.length && !$('simCalList')) {
     const div = document.createElement('div');
@@ -2019,7 +2191,8 @@ function simSummaryHtml(r) {
 function simChartsHtml(r) {
   const has = (r.summary || []).some(s => s.conc != null);
   if (!has) return '<div class="alias-line">（无曲线数据）</div>';
-  let h = '<div class="charts-tip" id="simChartTip"></div>';
+  let h = '<div class="charts-tip">横轴 = 并发 N；实线 = 模拟，虚线 = 实测；'
+    + '<b>鼠标悬停数据点可查看该点数值</b></div>';
   for (const m of [['ttft', 'TTFT（s）'], ['prefill', 'prefill 速度（tok/s）'], ['decode', 'decode 速度（tok/s）']]) {
     h += '<div class="chart-box"><div class="sub-t">' + m[1] + ' — 横轴：并发 N（实线=模拟，虚线=实测）</div>'
       + '<div class="chart-svg" data-metric="' + m[0] + '" style="min-height:200px">加载中…</div></div>';
@@ -2034,6 +2207,11 @@ async function initSimCharts(r) {
       const resp = await fetch('/api/sim/' + encodeURIComponent(r.id) + '/chart/' + metric);
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       box.innerHTML = await resp.text();   /* 内联 SVG */
+      box.querySelectorAll('g.pt').forEach(g => {
+        g.addEventListener('mouseenter', benchPtEnter);
+        g.addEventListener('mousemove', benchPtMove);
+        g.addEventListener('mouseleave', benchPtLeave);
+      });
     } catch (e) {
       box.innerHTML = '<div class="err-box">曲线加载失败：' + esc(String(e)) + '</div>';
     }
@@ -2092,13 +2270,36 @@ $('benchRows').addEventListener('click', e => {
   if (b.dataset.act === 'bview') showBench(b.dataset.id);
   else if (b.dataset.act === 'bdel') delBenchRun(b.dataset.id);
 });
+document.addEventListener('change', e => {
+  const ck = e.target.closest('input[data-ck]');
+  if (!ck) return;
+  const st = LIST_STATE[ck.dataset.ck];
+  if (!st) return;
+  if (ck.checked) st.sel.add(ck.dataset.id); else st.sel.delete(ck.dataset.id);
+  updateListUi(ck.dataset.ck);
+  const view = listFiltered(ck.dataset.ck).slice((st.page - 1) * 5, st.page * 5);
+  const all = $(LIST_VIEW[ck.dataset.ck].all);
+  if (all) { all.checked = view.length > 0 && view.every(r => st.sel.has(r.id)); all.indeterminate = !all.checked && view.some(r => st.sel.has(r.id)); }
+  const tr = ck.closest('tr');
+  if (tr) tr.classList.toggle('sel', ck.checked);
+});
+document.addEventListener('click', e => {
+  const b = e.target.closest('.pg-btn[data-pgact]');
+  if (!b) return;
+  const pager = b.closest('.pager');
+  const kind = pager && pager.id === 'benchPager' ? 'bench' : 'sim';
+  const st = LIST_STATE[kind];
+  const act = b.dataset.pgact;
+  if (act === 'prev') goPage(kind, st.page - 1);
+  else if (act === 'next') goPage(kind, st.page + 1);
+  else if (act === 'go') goPage(kind, parseInt(b.dataset.pg, 10));
+});
 $('simRows').addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
   if (!b) return;
   if (b.dataset.act === 'sview') showSim(b.dataset.id);
   else if (b.dataset.act === 'sdel') delSimRun(b.dataset.id);
 });
-$('simTarget').addEventListener('change', simTargetInfo);
 $('aliasText').addEventListener('click', e => {
   const c = e.target.closest('.alias-chip');
   if (c) { $('aliasInput').value = c.dataset.alias; $('aliasInput').focus(); }
