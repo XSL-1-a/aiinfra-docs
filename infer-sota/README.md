@@ -33,7 +33,8 @@ ctypes 直调驱动自带 libcuda + 内嵌 PTX float4 拷贝核（驱动 JIT）�
 ```
 infer-sota/
 ├── config/
-│   └── ssh_config.example  # SSH 配置模板（复制为 config/ssh_config 后填入自己的服务器）
+│   ├── ssh_config.example  # SSH 配置模板（复制为 config/ssh_config 后填入自己的服务器）
+│   └── endpoints.example.json  # 评测端点模板（复制为 config/endpoints.json，已 gitignore）
 ├── collector/             # GPU 采集核心包
 │   ├── sshcfg.py          #   ssh 配置解析
 │   ├── runners.py         #   执行通道：本地 / 系统 ssh / paramiko(密码)
@@ -59,6 +60,16 @@ infer-sota/
 │   ├── bench_client.py    #   压测客户端（目标机本机运行；TTFT/ITL/速度逐请求记录）
 │   ├── charts.py          #   曲线图（纯 Python SVG：TTFT / prefill / decode 速度）
 │   └── runner.py          #   编排：发现 → 校准+矩阵 → 压测 → 落库
+├── evals/                 # 模型 API 评测包（批量 chat/completions + 程序化打分，无 agent loop）
+│   ├── client.py          #   OpenAI 兼容客户端（记录 usage/延迟/finish_reason；429/5xx 退避重试）
+│   ├── checks.py          #   文本计数 / 约束校验 / JSON 提取与 schema 校验
+│   ├── bench_data.py      #   基准数据登记/下载/缓存（data/bench_cache，gitignored）+ nltk punkt
+│   ├── vendor/            #   上游评分/规则代码（Multi-IF ifeval.py、BFCL ast_checker.py；许可见 vendor/__init__.py）
+│   ├── suites/            #   4 个公开基准套件：multi_if / longbench_v2 / bfcl / jsonschema_bench
+│   ├── runner.py          #   编排：建用例 → 并发请求 → 打分 → 落库 + data/evals/<run_id>/*.jsonl
+│   ├── report.py          #   单次运行文本报告 + 两次运行按 case_key 配对对比（McNemar 精确检验）
+│   └── service.py         #   服务层：端点配置同步 / 运行 / 查询 / 对比（CLI 与 Web 共用）
+├── tests/                 # pytest 单测（全部离线：fake client/session，不请求真实端点）
 ├── cli.py                 # 交互一：命令行交互入口
 ├── webapp.py              # 交互二：本地 Web 控制台
 ├── templates/index.html   #   Web 页面
@@ -70,7 +81,7 @@ infer-sota/
 ## 快速开始
 
 ```powershell
-pip install -r requirements.txt   # paramiko + flask
+pip install -r requirements.txt   # paramiko + flask + requests + jsonschema
 Copy-Item config\ssh_config.example config\ssh_config   # 复制模板并填入自己的服务器
 python cli.py                     # 进入命令行交互
 ```
@@ -114,6 +125,8 @@ python webapp.py --port 5000        # 或在 cli 交互中输入 web
 - benchmark 记录在 `bench_runs` / `bench_cases` 表，每请求轨迹 JSONL 落 `data/bench/<run_id>/`。
 - 模拟记录在 `sim_runs` 表、校准因子在 `sim_calibrations` 表（目标键 = 硬件签名|模型签名|版本簇）；
   模型 config 缓存落 `data/model_cache/<模型名>.json`（远端/docker 模型成功拉取时自动存）。
+- 模型评测记录在 `eval_endpoints` / `eval_runs` / `eval_cases` 表，逐用例轨迹（prompt 快照/输出/打分，
+  reasoning 截断 4000 字）写 `data/evals/<run_id>/<suite>.jsonl`；运行删除时一并清理。
 
 ## Benchmark（benchmark/）
 
@@ -179,6 +192,124 @@ KV 块共享 + 池容量逐出 / 注意力二次项 / 校准迁移）详见 `doc
 - **诚实原则**：误差表永远展示实测 spread；高并发（c64+）涉及 KV 池重逐出与 decode 错峰
   耦合 + run 间 stall 事件，误差放大，报告如实标注。
 
+## 模型 API 评测（evals/）
+
+用于**同模型不同量化版本 / 不同供应商**的横向对比：批量 OpenAI 兼容 `chat/completions` 调用 +
+纯程序化打分（不看 reasoning），不需要 agent loop；固定 harness（4 个公开基准 + 官方评分规则，
+`seed` 固定抽样），支持重复采样（`--repeat`）与按 `case_key` 配对的统计对比。
+
+| 套件 | 维度 | 内容 | 打分口径 |
+|---|---|---|---|
+| `multi_if` | C 指令遵循 | **Multi-IF**（Meta，cc-by-nc-2.0 数据 / Apache-2.0 代码）：3 轮累积指令 × 8 种语言（en/fr/es/pt/hi/zh/ru/it），每段最多 3 轮、逐轮带真实上下文让模型保持前面所有轮的约束；默认只从**难子集「3 轮且末轮累积 ≥4 条指令」**（约 1,457/4,501 段，各语种 ≥136 段）按语种各抽 2 段 = 16 段（`per_lang` / `hard` 可调） | 官方 IFEval 规则（vendored `ifeval.py`）逐条校验：strict/loose × prompt/instruction 四指标；**pass = 最后一轮累积指令 strict 全满足**（任一有效轮次 `finish_reason=length` 也判失败），`score` = 各轮 overall 均值 |
+| `longbench_v2` | D 长文理解 | **LongBench v2**（THUDM，Apache-2.0）：真实长文四选一（single/multi-doc QA、ICL、对话、代码仓库、结构化数据），默认从 short 档（≤8 万字符/题）按 seed 抽 8 题，官方英文 prompt 模板 | 从回复抽选项字母（`The correct answer is (X)` → `answer is/: X` → 末行独立字母 → 唯一 `(X)`），与标准答案一致=pass（二值 EM）；`finish_reason=length` 记截断失败 |
+| `bfcl` | E 工具调用 | **Berkeley BFCL v4**（Apache-2.0）：multiple 4 / parallel 2 / parallel_multiple 12 / irrelevance 2 = 20 题（**权重偏向最难的 parallel_multiple**；实测 live_multiple 7/7、irrelevance 易过故不占默认名额，可用 `options.bfcl.cats` 加回）；OpenAI `tools` 协议调用，函数名中的 `.` 映射为 `_`（check 内保留映射还原） | 官方 AST checker（vendored）：函数名 + 参数 AST 等价（枚举/类型/必填/多余键），multiple/parallel 按官方语义计数与无序匹配；irrelevance = 不发起任何 `tool_call` 即通过；二值计分；arguments 非合法 JSON/无 tool_call/被截断均不通过 |
+| `jsonschema_bench` | E JSON schema | **JSONSchemaBench**（EPFL DLAB，MIT）：**Github_ultra 6 + 大号 Github_hard 5 = 11 题**（ultra 为 29k–60k 字符的超难 schema，池 17 条；github_hard 取 8k–16k 字符的大号 schema）；schema 原文贴进 prompt，**不启用 response_format / 约束解码**；kubernetes / snowplow / 小号 hard 实测 100% 通过，默认不占名额（可用 `options.jsonschema_bench.cats` 加回） | `jsonschema` 按 schema `$schema` 自动选 draft 严格校验：可解析 + 零错误=pass；`score` = 可解析 0.2 + 合规 0.8；超时/远程 `$ref` 等校验异常记 `unsupported`；`finish_reason=length` 判失败 |
+
+> 评测集 = 以上 4 个公开基准共 16+8+20+11 = **55 题**（Web「开始评测」/ `--suite open` / 不传 suite 即为全量 55 题）。
+>
+> **实测（DeepSeek-V4.1-Flash，seed=0，运行 `E20261222173253320`，指纹 `aff0c3ccdc795d46`，总 344,626 tokens）**：
+> `multi_if` 9/16 **56.2%**、`longbench_v2` 5/8 **62.5%**、`bfcl` 16/20 **80.0%**、`jsonschema_bench` 11/11 **100%**
+> → 合计 41/55 **74.5%**（truncated 4，均为 multi_if 里要求 10 bullets / 20 placeholders 的长输出约束轮）。
+> 选样过程：全池随机抽样时 multi_if 68.8–81.2%、longbench_v2 37.5%（修 max_tokens 前 3/8 截断）→ 62.5%（0 截断）、
+> bfcl 85%、jsonschema_bench 90.9–100%；故默认改为「难子集」抽样（见各套件行内说明）。
+> 对当前模型仍偏易的只有 `jsonschema_bench`（ultra 大 schema 也能一次写对，已饱和）与 `bfcl`（parallel_multiple 12 题仍过 8–9 成）；
+> 量化/更弱模型上这两个会先掉分。若要继续压低，可 `--limit`/`options` 调 cats 或让 LongBench v2 走 medium/long 档（每题 13 万 / 50 万 token，较贵）。
+
+### 基准数据、许可与缓存
+
+| 套件 | 上游 | 数据/代码许可 | 数据文件（`data/bench_cache/` 下） |
+|---|---|---|---|
+| `multi_if` | facebookresearch/Multi-IF（arXiv:2410.15553） | 数据 cc-by-nc-2.0（**仅限内部评测，不得商用**）；代码 Apache-2.0 | `multi_if/multiIF_20241018.csv`（7.4MB，4,501 段×3 轮×8 语）；评分规则来自上游 `ifeval.py`（已 vendored） |
+| `longbench_v2` | THUDM/LongBench-v2（arXiv:2412.15204） | Apache-2.0 | `longbench_v2/data.json`（465.5MB，503 题；流式 JSON 解析，首次约 6s） |
+| `bfcl` | ShishirPatil/gorilla · BFCL v4（arXiv:2402.01817） | Apache-2.0 | `bfcl/BFCL_v4_{multiple,parallel,parallel_multiple,live_multiple,irrelevance}.jsonl` + `bfcl/possible_answer/*.jsonl` |
+| `jsonschema_bench` | epfl-dlab/JSONSchemaBench（arXiv:2501.10868） | MIT | `jsonschema_bench/{Github_hard,Github_ultra,Snowplow,Kubernetes}/test-00000-of-00001.parquet` |
+
+- 数据**不入版本库**（`data/` 已 gitignore）：首次用到某套件时自动下载到 `data/bench_cache/`（后台日志可见），
+  也可先一次性预取：`python -m evals.bench_data prefetch`（可跟前缀：`prefetch multi_if bfcl`）；
+  `python -m evals.bench_data status` 查看已缓存文件。
+- 环境变量：`INFER_SOTA_BENCH_CACHE=<目录>` 覆盖缓存根目录（单测用 tmp 目录 + 小 fixture，全程离线）；
+  `INFER_SOTA_OFFLINE=1` 时缺数据直接报错、不联网。
+- `multi_if` 需要 `nltk` 的 `punkt/punkt_tab`（校验句数/词数）：由 `bench_data.ensure_nltk()` 下载 zip 解压到
+  `<缓存>/nltk_data/`，不写系统目录、不依赖 `nltk.download()`（后者在当前环境被安全策略拦截）。
+- 其他考虑过但本轮未接入：IFEval 单列（已饱和）、InFoBench / MT-Bench / ToolBench / τ-bench（需 LLM judge 或环境交互）、
+  BFCL `multi_turn_*` / `memory_*` / `web_search_*`（需执行环境）、RULER / LIFBench / MultiChallenge（需额外改造）。
+- 成本：`longbench_v2` 8 题约 53 万 prompt 字符（≈13 万 token）；`jsonschema_bench` 11 题约 9.5 万字符（≈2.5 万 token）；
+  `multi_if` 16 段×3 轮、`bfcl` 20 题都是短请求；实际一轮 55 题约 21 万 prompt + 13 万 completion tokens（其中 reasoning 约 11 万）、
+  并发 4 约 9 分钟。建议先 `--limit 4` 小规模控预算。
+- 默认 `max_tokens` 给推理模型留了 reasoning 预算：`multi_if` 8192、`longbench_v2` 4096、`bfcl` 1024、
+  `jsonschema_bench` 4096（实测 4096→截断 multi_if 4/16 段、512→截断 longbench_v2 3/8 题、2048→截断 github_ultra；
+  截断一律记失败并在 summary.truncated 单列，避免把输出预算当成能力差异）。
+
+### 配置端点（`config/endpoints.json`，已 gitignore）
+
+```powershell
+Copy-Item config\endpoints.example.json config\endpoints.json   # 填入自己的端点与 key
+python cli.py eval-endpoints                                    # 查看已登记端点（key 脱敏）
+python cli.py eval-endpoint-add my-dsv4 --base-url https://host/proxy/model/api `
+    --model DeepSeek-V4.1-Flash --api-key-env MY_EVAL_API_KEY --provider vllm `
+    --context 262144 --max-tokens 32764 --price-in 0 --price-out 0
+python cli.py eval-endpoint-test my-dsv4                        # GET /v1/models（不消耗 token）
+python cli.py eval-endpoint-del my-dsv4
+```
+
+- 字段：`name / display_name / provider / base_url / model / api_key 或 api_key_env /
+  context_window / max_tokens / temperature（默认 0）/ price_in / price_out（元/百万 token）/ extra`。
+- **不要把真实 key 提交进仓库**：`config/endpoints.json` 在 `.gitignore` 中，推荐用 `api_key_env`
+  从环境变量读；报告与 Web API 只输出脱敏后的 `api_key_masked`（前 6 + `…` + 后 4）。
+- 启动 CLI / Web 时会自动把 `config/endpoints.json` 同步进 SQLite（按 name upsert）；Web 页面上也可
+  新增/编辑/删除端点（更新时不回传 key 则保留旧值）。
+
+### 运行与查看
+
+```powershell
+python cli.py eval my-dsv4 --dry                                   # 只打印数据集计划（4 个公开基准 55 题），不请求端点
+python cli.py eval my-dsv4 --limit 4 --seed 0 --conc 4             # 每套只取前 4 题，控预算
+python cli.py eval my-dsv4 --suite all --limit 10 --seed 0 --conc 4 # 显式指定 all（或 open）同样 = 4 套
+python cli.py eval my-dsv4 --suite multi_if,longbench_v2 --limit 4  # 只跑指定套件小样本
+python cli.py eval-list                                            # 历史运行
+python cli.py eval-show <runID>                                    # 汇总表（各套件通过率/平均分/错误/不支持/截断/tokens/推理 tokens/均延迟）
+python cli.py eval-show <runID> --failures --max-failures 30       # 列出未通过用例及失败原因/回答片段
+python cli.py eval-compare <runA> <runB>                           # 配对对比（A 基线，B 对照）
+python cli.py eval-del <runID>
+```
+
+常用选项：`--suite open|all|a,b,c`（默认 = 4 个公开基准全部 55 题）、`--limit N`、`--repeat R`（重复采样，case_key 记 `#r1/#r2…`）、
+`--seed S`、`--conc 4`、`--timeout 600`、`--temperature 0`。
+（eval 子命令的参数直接透传，可任意顺序书写；交互模式下同样可用。）
+
+Web 控制台「模型评测」标签页（**参数全部走默认**，页面只保留操作与测试类型文案）：
+1. **评测端点**：已配置的供应商/端点以卡片展示（单击选中）；新增/编辑走**弹窗表单**；
+   「测试连通」走 `GET /v1/models`。
+2. **评测配置**：4 张测试类型卡片（短名 + 题量 + 一句话说明），下方一个「开始评测」按钮，
+   固定跑 4 个公开基准全部 55 题（seed 0 / repeat 1 / 并发 4 / 温度取端点配置）。
+3. **评测历史 + 对比**（同一卡片）：搜索框（ID/端点/模型/套件/通过率/指纹…）+ 每页 10 条分页；
+   每行 A/B 单选（互斥）→ 筛选栏「开始对比」把配对结果渲染在表格下方；行内可看单次报告/明细/删除。
+
+API：`GET /api/eval`、`GET/POST /api/eval/endpoints`、`POST /api/eval/endpoints/delete|test`、
+`POST /api/eval/dry|run`、`GET /api/eval/jobs`、`GET /api/eval/<rid>`、`POST /api/eval/<rid>/delete`、
+`GET /api/eval/compare?a=&b=`。
+
+### 分数口径与配对对比
+
+- 每个用例落库 `status`（`ok | error | unsupported`）、`score.pass`（strict，全部检查通过）、
+  `score.score`（部分分）、`score.checks`（逐条检查明细）；请求失败记 `error`，不计入「不支持」。
+- **数据集指纹** `dataset_fingerprint` = 计划内全部用例的 `case_key/suite/kind/题面(messages/turns)` +
+  `request/check/meta` + `seed` + `repeat` 的 sha256 前 16 位；同 seed/limit/repeat/选项 → 同指纹。
+  题面也参与哈希：任何 prompt 改动都会换指纹，不会把「题干改过」的两次运行静默当成同一套题。
+- `eval-compare` 按 `case_key` 配对，并校验两边落库的 `check` 与题面摘要 `prompt_sha` 一致
+  （不一致 → 分别记入 `check_mismatch` / `prompt_mismatch` 并排除配对；早期无 `prompt_sha` 的记录退回只比 `check`）；
+  指纹/seed 不同、有排除项或 `repeat>1` 时给出 `⚠` 警告，未配对用例不计入统计。
+- 输出：配对数、A/B 通过率与 `Δ(B-A)`、A 独胜 / B 独胜 / 同过 / 同败、一致率、
+  **McNemar 精确二项检验双侧 p**、平均部分分差、同题 token 比与延迟比的中位数（>1 表示 A 更耗 token / 更慢）、
+  以及两个运行在各套件上的总 tokens / 推理 tokens / 平均延迟。
+- 成本：端点填了 `price_in/price_out` 时，summary 与报告给出估算成本（元）；未填则不估算。
+- 预算友好：`--limit` 可先小规模冒烟/控预算，再视需要跑全量 55 题。
+
+### 依赖与测试
+
+`pip install -r requirements.txt`（评测另需 `requests`、`jsonschema`、`nltk`、`langdetect`，`pyarrow` 读 parquet）。
+`python -m pytest tests -q`（全部离线，约数秒；套件单测用 `INFER_SOTA_BENCH_CACHE` 指向 tmp 小 fixture，不联网）。
+
 ## SSH 配置说明
 
 `config/ssh_config` 与 `~/.ssh/config` 格式一致（Host/HostName/User/Port/IdentityFile…），
@@ -190,4 +321,5 @@ known_hosts 等语义全部继承。探针临时脚本按公约放在远端 `/ho
 - Python ≥ 3.9
 - paramiko（密码认证兜底通道）
 - flask（Web 控制台）
+- requests + jsonschema + nltk + langdetect + pyarrow（模型 API 评测 / 公开基准）
 - 目标机：nvidia-smi；探针另需 CUDA 版 torch（可选）

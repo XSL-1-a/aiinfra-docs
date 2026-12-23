@@ -28,6 +28,8 @@ from flask import Flask, jsonify, render_template, request, Response  # noqa: E4
 
 from collector.service import CollectorService  # noqa: E402
 from simulator.service import SimulatorService  # noqa: E402
+from evals import runner as eval_runner  # noqa: E402
+from evals.service import EvalService, public_endpoint, suite_catalog  # noqa: E402
 
 app = Flask("infer_sota_web",
             template_folder=os.path.join(BASE_DIR, "templates"),
@@ -35,7 +37,10 @@ app = Flask("infer_sota_web",
 svc = CollectorService()
 svc.sync_from_config()   # 启动即从 config/ssh_config 自动补齐注册
 sim_svc = SimulatorService(collector_service=svc)
+eval_svc = EvalService(svc.store)
+eval_synced = eval_svc.sync_from_config(log=lambda m: print("[eval] " + m))
 SIM_JOBS = {}            # sid/任务名 → {alias, status, log, error, started_at}
+EVAL_JOBS = {}           # tag → {run_id, endpoint, status, log, error, started_at}
 
 
 @app.context_processor
@@ -490,6 +495,215 @@ def api_sim_calibrate():
 
     threading.Thread(target=worker, name=tag, daemon=True).start()
     return jsonify({"ok": True, "tag": tag})
+
+
+# ---------------- 模型评测（evals） ----------------
+def _eval_job_view(j):
+    return {"tag": j.get("tag"), "run_id": j.get("run_id"), "endpoint": j.get("endpoint"),
+            "status": j["status"], "error": j.get("error"),
+            "started_at": j.get("started_at"), "log_tail": j["log"][-18:],
+            "n_lines": len(j["log"])}
+
+
+def _eval_job_for_run(rid):
+    for tag, j in EVAL_JOBS.items():
+        if j.get("run_id") == rid:
+            v = _eval_job_view(j)
+            v["tag"] = tag
+            return v
+    return None
+
+
+def _eval_common_opts(data):
+    """提取 run 与 dry 共用的标量选项。"""
+    out = {"suites": data.get("suites") or "open", "seed": int(data.get("seed") or 0),
+           "limit": int(data["limit"]) if data.get("limit") else None,
+           "repeat": int(data.get("repeat") or 1)}
+    return out
+
+
+@app.get("/api/eval")
+def api_eval_list():
+    endpoint = request.args.get("endpoint") or None
+    limit = request.args.get("limit", default=50, type=int)
+    runs = eval_svc.list_runs(endpoint=endpoint, limit=limit)
+    return jsonify({"ok": True, "runs": runs,
+                    "endpoints": [public_endpoint(e) for e in eval_svc.list_endpoints()],
+                    "suites": suite_catalog(), "synced": eval_synced,
+                    "jobs": {t: _eval_job_view(j) for t, j in EVAL_JOBS.items()}})
+
+
+@app.get("/api/eval/endpoints")
+def api_eval_endpoints():
+    return jsonify({"ok": True,
+                    "endpoints": [public_endpoint(e) for e in eval_svc.list_endpoints()],
+                    "synced": eval_synced})
+
+
+@app.post("/api/eval/endpoints")
+def api_eval_endpoint_save():
+    data = request.get_json(silent=True) or {}
+    if not (data.get("name") or "").strip():
+        return jsonify({"ok": False, "error": "缺少端点名"})
+    try:
+        ep = eval_svc.save_endpoint(data)
+        return jsonify({"ok": True, "endpoint": public_endpoint(ep)})
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)})
+
+
+@app.post("/api/eval/endpoints/delete")
+def api_eval_endpoint_delete():
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip()
+    if not name:
+        return jsonify({"ok": False, "error": "缺少端点名"})
+    ok = eval_svc.delete_endpoint(name)
+    return jsonify({"ok": ok, "error": None if ok else "端点不存在: %s" % name})
+
+
+@app.post("/api/eval/endpoints/test")
+def api_eval_endpoint_test():
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip()
+    if not name:
+        return jsonify({"ok": False, "error": "缺少端点名"})
+    try:
+        r = eval_svc.test_endpoint(name, timeout=20)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)})
+    if r.get("ok"):
+        return jsonify({"ok": True, "status_code": r.get("status_code"),
+                        "latency_s": r.get("latency_s"), "models": r.get("models") or [],
+                        "message": "连通 HTTP %s，%.2fs，模型: %s" % (
+                            r.get("status_code"), r.get("latency_s") or 0.0,
+                            ", ".join((r.get("models") or [])[:8]) or "-")})
+    return jsonify({"ok": False, "status_code": r.get("status_code"),
+                    "error": "不可用: HTTP %s %s" % (r.get("status_code"), r.get("error"))})
+
+
+@app.post("/api/eval/dry")
+def api_eval_dry():
+    data = request.get_json(silent=True) or {}
+    name = (data.get("endpoint") or "").strip()
+    ep = eval_svc.get_endpoint(name) if name else None
+    if ep is None:
+        return jsonify({"ok": False, "error": "端点不存在: %s" % (name or "(空)")})
+    try:
+        common = _eval_common_opts(data)
+        logs = []
+        res = eval_runner.run_eval(svc.store, ep, suites=common["suites"],
+                                   limit=common["limit"], repeat=common["repeat"],
+                                   seed=common["seed"], log=logs.append,
+                                   dry=True)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)})
+    except Exception as e:
+        return jsonify({"ok": False, "error": "预览失败: %r" % (e,)})
+    return jsonify({"ok": True, "dry": True, "log": logs, "plan": res.get("plan"),
+                    "suites": res.get("suites"), "seed": res.get("seed"),
+                    "limit": res.get("limit"), "repeat": res.get("repeat"),
+                    "dataset_fingerprint": res.get("dataset_fingerprint")})
+
+
+@app.get("/api/eval/jobs")
+def api_eval_jobs():
+    return jsonify({"ok": True, "jobs": {t: _eval_job_view(j) for t, j in EVAL_JOBS.items()}})
+
+
+@app.post("/api/eval/run")
+def api_eval_run():
+    data = request.get_json(silent=True) or {}
+    name = (data.get("endpoint") or "").strip()
+    ep = eval_svc.get_endpoint(name) if name else None
+    if ep is None:
+        return jsonify({"ok": False, "error": "端点不存在: %s（先选择或新增端点）" % (name or "(空)")})
+    for tag, j in EVAL_JOBS.items():
+        if j["status"] == "running":
+            return jsonify({"ok": False,
+                            "error": "已有评测在运行（%s @ %s），等它结束或删除后再启动" % (
+                                tag, j.get("endpoint"))})
+    try:
+        common = _eval_common_opts(data)
+        # 校验套件名（resolve 失败立即返回，不建孤儿任务）
+        from evals.suites import resolve_suites
+        resolve_suites(common["suites"])
+        conc = max(1, int(data.get("conc") or 4))
+        timeout = max(10, int(data.get("timeout") or 600))
+        temperature = float(data["temperature"]) if data.get("temperature") not in (None, "") else None
+    except (TypeError, ValueError) as e:
+        return jsonify({"ok": False, "error": str(e)})
+    if temperature is not None:
+        ep = dict(ep, temperature=temperature)
+
+    tag = "ev-" + time.strftime("%Y%m%d%H%M%S")
+    job = {"tag": tag, "run_id": None, "endpoint": name, "status": "running", "log": [],
+           "error": None, "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+           "params": {"suites": common["suites"], "limit": common["limit"],
+                      "repeat": common["repeat"], "seed": common["seed"],
+                      "conc": conc, "timeout": timeout}}
+    EVAL_JOBS[tag] = job
+    if len(EVAL_JOBS) > 30:   # 只保留最近 30 个任务记录
+        for old in sorted(EVAL_JOBS)[:-30]:
+            if EVAL_JOBS[old]["status"] != "running":
+                EVAL_JOBS.pop(old, None)
+
+    def log(msg):
+        job["log"].append(time.strftime("[%H:%M:%S] ") + str(msg))
+        if len(job["log"]) > 800:
+            del job["log"][:400]
+
+    def worker():
+        try:
+            row = eval_svc.run(ep, suites=common["suites"], limit=common["limit"],
+                               repeat=common["repeat"], seed=common["seed"], conc=conc,
+                               log=log, timeout=timeout)
+            job["run_id"] = row.get("id")
+            job["status"] = "ok"
+            log("✓ 评测结束，记录 %s" % row.get("id"))
+        except Exception as e:
+            job["status"] = "error"
+            job["error"] = str(e)
+            log("✗ 失败: %s" % e)
+
+    threading.Thread(target=worker, name=tag, daemon=True).start()
+    return jsonify({"ok": True, "tag": tag})
+
+
+@app.get("/api/eval/compare")
+def api_eval_compare():
+    a = (request.args.get("a") or "").strip()
+    b = (request.args.get("b") or "").strip()
+    if not a or not b:
+        return jsonify({"ok": False, "error": "缺少 a / b（两次评测 runID）"})
+    if a == b:
+        return jsonify({"ok": False, "error": "A 与 B 不能是同一个运行"})
+    try:
+        cmp = eval_svc.compare(a, b)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)})
+    except Exception as e:
+        return jsonify({"ok": False, "error": "对比失败: %r" % (e,)})
+    return jsonify({"ok": True, "compare": cmp})
+
+
+@app.get("/api/eval/<rid>")
+def api_eval_detail(rid):
+    run = eval_svc.get_run(rid, with_cases=True)
+    if run is None:
+        return jsonify({"ok": False, "error": "评测记录不存在: %s" % rid}), 404
+    job = _eval_job_for_run(rid)
+    if job:
+        run["job"] = job
+    return jsonify({"ok": True, "run": run})
+
+
+@app.post("/api/eval/<rid>/delete")
+def api_eval_delete(rid):
+    ok = eval_svc.delete_run(rid)
+    for tag in [t for t, j in EVAL_JOBS.items() if j.get("run_id") == rid]:
+        EVAL_JOBS.pop(tag, None)
+    return jsonify({"ok": ok, "error": None if ok else "记录不存在: %s" % rid})
 
 
 if __name__ == "__main__":

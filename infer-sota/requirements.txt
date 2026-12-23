@@ -1,2 +1,8 @@
 paramiko>=3.0
 flask>=2.2
+requests>=2.28
+jsonschema>=4.0
+# 公开基准（evals/suites/multi_if, bfcl, longbench_v2, jsonschema_bench）
+nltk>=3.8            # Multi-IF：punkt/punkt_tab 分句分词（数据由 evals.bench_data 下载到缓存目录）
+langdetect>=1.0.9    # Multi-IF：IFEval 规则里个别语言相关校验
+pyarrow>=14          # JSONSchemaBench：读 parquet 数据

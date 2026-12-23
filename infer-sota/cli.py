@@ -70,6 +70,15 @@ HELP = """命令:
   sim-show <simID>            展示某次模拟（模型/硬件/版本档案 + 场景 + 误差）
   sim-del <simID>             删除某次模拟记录
   sim-calibrate <别名>        用该机实测 bench 场景校准模拟因子（落库）
+  eval <端点> [选项]          对 OpenAI 兼容端点做模型能力评测（见下）
+  eval-list [端点]            评测运行历史列表
+  eval-show <runID> [--failures]  展示某次评测（--failures 列出未通过用例）
+  eval-del <runID>            删除某次评测（含轨迹文件 data/evals/<runID>/）
+  eval-compare <A> <B>        两次评测按用例配对对比（A=基线, B=对照）
+  eval-endpoints              列出已配置的评测端点（api_key 脱敏）
+  eval-endpoint-add <名称> ... 新增/更新评测端点（见下）
+  eval-endpoint-del <名称>    删除评测端点
+  eval-endpoint-test <名称>   连通性测试（GET /v1/models，不消耗 token）
   web [端口]                  启动本地 Web 控制台（默认 5000，Ctrl+C 退出）
   quit / exit                 退出
 
@@ -92,6 +101,44 @@ bench 选项:
       register）；只有 config 文件被删除时才需要手动注册。
 提示: 密码认证的服务器可用 register <别名> --password / collect <别名> --password
      （密码只在使用时输入，不落盘）"""
+
+EVAL_HELP = """
+eval 选项（端点来自 config/endpoints.json 或 eval-endpoint-add；见 eval-endpoints）:
+  --suite all                 套件：all / open（默认，= 4 个公开基准 55 题）/ 逗号列表
+                                  multi_if(16, 8语×2段, 3轮且末轮≥4指令难子集),
+                                  longbench_v2(8, short 档 ≤80K 字符/题),
+                                  bfcl(20, multiple 4/parallel 2/parallel_multiple 12/irrelevance 2),
+                                  jsonschema_bench(11, github_ultra 6 + 大号 github_hard 5) = 55
+                                  首次使用会自动下载基准数据到 data/bench_cache/
+                                  （LongBench v2 约 465MB，其余 ~20MB），也可先跑
+                                  python -m evals.bench_data prefetch 预取
+  --limit N                   每个套件只取前 N 题（小规模冒烟/控预算）
+  --repeat N                  每个用例重复采样 N 次（测方差/稳定性，默认 1）
+  --seed N                    抽样种子（默认 0；同种子同指纹可逐题配对对比）
+  --conc N                    并发请求数（默认 4）
+  --timeout N                 单请求超时秒（默认 600）
+  --dry                       只构建用例并打印计划，不请求端点、不落库
+  --temperature 0.0           覆盖端点温度
+  --endpoint-name <名称>      也可用 eval --endpoint-name <名称>
+说明: 打分全部程序化（不依赖 LLM judge，不看 reasoning，只看 content/tool_calls）；
+      Multi-IF = 官方 ifeval 规则（strict/loose × prompt/instruction 四指标，
+      通过 = 最后一轮累积指令 strict 全满足）；BFCL = 官方 AST checker（irrelevance 子项
+      判「不发起 tool_call」）；LongBench v2 = 选项 EM（通过 = 抽到字母且与答案一致）；
+      JSONSchemaBench = 按 schema $schema 选 draft 的 jsonschema 严格校验（0.2 可解析 +
+      0.8 合规；通过 = 二者皆满足且未截断）；不启用约束解码/response_format。
+      结果落库 eval_runs/eval_cases，逐用例轨迹（含原始回复）写 data/evals/<runID>/<套件>.jsonl；
+      通过 = strict 全部约束满足；score = 部分分；估算成本仅在端点配置了 price_in/price_out 时给出。
+      数据缓存目录默认 data/bench_cache/（gitignored，可用 INFER_SOTA_BENCH_CACHE 覆盖）；
+      INFER_SOTA_OFFLINE=1 时缺数据直接报错而不联网下载。
+
+eval-endpoint-add 选项:
+  --display <显示名> --provider <供应商> --base-url <URL> --model <模型名>
+  --api-key <key>（或 --api-key-env <环境变量名>，不把 key 写进命令历史）
+  --context <上下文窗口> --max-tokens <最大输出> --temperature <温度>
+  --price-in <元/百万输入token> --price-out <元/百万输出token>
+说明: 端点保存在 SQLite（eval_endpoints）；config/endpoints.json（已 gitignore）
+      里的端点会在启动时自动同步（按 name upsert）；示例见 config/endpoints.example.json。
+"""
 
 SIM_HELP = """
 sim 选项（全部输入可选，模拟 = 用采集数据推演该模型该机器的 benchmark 成绩）:
@@ -122,6 +169,9 @@ class Cli:
         # 启动即从 config/ssh_config 自动补齐注册（config 被删时才需要手动 register）
         self.synced = self.svc.sync_from_config()
         self.sim_svc = SimulatorService(collector_service=self.svc)
+        from evals.service import EvalService
+        self.eval_svc = EvalService(self.svc.store)
+        self.eval_synced = self.eval_svc.sync_from_config(log=lambda m: print("[!] " + m))
 
     # ---------- 各命令 ----------
     def cmd_list(self, _args):
@@ -560,6 +610,225 @@ class Cli:
             r["key"], r["fit_error"], r["n_scenes"]))
         print("  因子: %s" % {k: round(v, 4) for k, v in (r["factors"] or {}).items()})
 
+    # ---------- 模型评测（evals） ----------
+    def _eval_opts(self, args):
+        o = {"endpoint": None, "suites": None, "limit": None, "repeat": 1, "seed": 0,
+             "conc": 4, "timeout": 600, "dry": False, "temperature": None,
+             "failures": False, "max_failures": 30}
+        rest = list(args)
+        ints = {"--limit": "limit", "--repeat": "repeat", "--seed": "seed",
+                "--conc": "conc", "--timeout": "timeout", "--max-failures": "max_failures"}
+        while rest:
+            tok = rest.pop(0)
+            if tok == "--dry":
+                o["dry"] = True
+            elif tok in ("--failures", "-f"):
+                o["failures"] = True
+            elif tok in ("--suite", "--suites", "-s") and rest:
+                o["suites"] = rest.pop(0)
+            elif tok in ints and rest:
+                try:
+                    o[ints[tok]] = int(rest.pop(0))
+                except ValueError:
+                    print("[!] %s 需要整数" % tok)
+            elif tok == "--temperature" and rest:
+                try:
+                    o["temperature"] = float(rest.pop(0))
+                except ValueError:
+                    print("[!] --temperature 需要数字")
+            elif tok in ("--endpoint", "--endpoint-name") and rest:
+                o["endpoint"] = rest.pop(0)
+            elif not tok.startswith("-") and o["endpoint"] is None:
+                o["endpoint"] = tok
+            elif tok.startswith("-"):
+                print("[!] 未识别的选项: %s（help 查看 eval 选项）" % tok)
+        return o
+
+    def _resolve_eval_endpoint(self, name):
+        eps = self.eval_svc.list_endpoints()
+        if not name:
+            if len(eps) == 1:
+                return eps[0]
+            if not eps:
+                print("（尚未配置评测端点：编辑 config/endpoints.json 或 eval-endpoint-add <名称> ...）")
+                return None
+            print("可用评测端点（eval <端点> 或 eval --endpoint-name <端点>）:")
+            print(_table(["端点", "显示名", "供应商", "模型", "上下文", "max_tokens"],
+                         [[e["name"], e.get("display_name") or "-", e.get("provider") or "-",
+                           e.get("model"), e.get("context_window"), e.get("max_tokens")]
+                          for e in eps]))
+            return None
+        ep = self.eval_svc.get_endpoint(name)
+        if ep is None and name.isdigit() and 1 <= int(name) <= len(eps):
+            ep = eps[int(name) - 1]
+        if ep is None:
+            print("[x] 端点不存在: %s（eval-endpoints 可查）" % name)
+        return ep
+
+    def cmd_eval(self, args):
+        o = self._eval_opts(args)
+        ep = self._resolve_eval_endpoint(o["endpoint"])
+        if ep is None:
+            return
+        if o["temperature"] is not None:
+            ep = dict(ep, temperature=o["temperature"])
+        try:
+            run = self.eval_svc.run(ep, suites=o["suites"], limit=o["limit"],
+                                    repeat=o["repeat"], seed=o["seed"], conc=o["conc"],
+                                    log=print, timeout=o["timeout"], dry=o["dry"])
+        except ValueError as e:
+            print("[x] %s" % e)
+            return
+        except KeyboardInterrupt:
+            print("\n[!] 已中断（已完成的用例已落库，可用 eval-show 查看）")
+            return
+        except Exception as e:
+            print("[x] 评测失败: %r" % (e,))
+            return
+        if run.get("dry"):
+            return
+        print("")
+        print(self.eval_svc.render_run(run["id"]))
+
+    def cmd_eval_list(self, args):
+        endpoint = args[0] if args and not args[0].startswith("-") and not args[0].isdigit() else None
+        limit = 20
+        for tok in args:
+            if tok.isdigit():
+                limit = int(tok)
+        rows = self.eval_svc.list_runs(endpoint=endpoint, limit=limit)
+        if not rows:
+            print("（暂无评测记录，试试: eval <端点> --limit 10）")
+            return
+        table = []
+        for r in rows:
+            s = r.get("summary") or {}
+            t = s.get("totals") or {}
+            cfg = r.get("config") or {}
+            table.append([
+                r["id"], r.get("endpoint") or "-", r.get("model") or "-", r.get("status"),
+                ",".join(r.get("suites") or []) or "-",
+                "%s/%s" % (t.get("passed", 0), t.get("cases", 0)) if t else "-",
+                ("%.1f%%" % (100.0 * t["pass_rate"])) if t else "-",
+                _f(t.get("total_tokens")) if t else "-",
+                "s%s l%s r%s" % (cfg.get("seed", "-"), cfg.get("limit") or "all",
+                                 cfg.get("repeat", 1)),
+                r.get("finished_at") or r.get("started_at") or "-",
+            ])
+        print(_table(["runID", "端点", "模型", "状态", "套件", "通过", "通过率", "tokens",
+                      "配置", "完成时间"], table))
+
+    def cmd_eval_show(self, args):
+        o = self._eval_opts(args)
+        rid = o["endpoint"]
+        if not rid:
+            rows = self.eval_svc.list_runs(limit=1)
+            if not rows:
+                print("（暂无评测记录）")
+                return
+            rid = rows[0]["id"]
+        try:
+            print(self.eval_svc.render_run(rid, failures_only=o["failures"],
+                                           max_failures=o["max_failures"]))
+        except ValueError as e:
+            print("[x] %s" % e)
+
+    def cmd_eval_del(self, args):
+        if not args or args[0].startswith("-"):
+            print("用法: eval-del <runID>（eval-list 可查）")
+            return
+        rid = args[0]
+        if not self.eval_svc.delete_run(rid):
+            print("[x] 记录不存在: %s" % rid)
+            return
+        print("[ok] 已删除 %s（含轨迹文件）" % rid)
+
+    def cmd_eval_compare(self, args):
+        pos = [a for a in args if not a.startswith("-")]
+        if len(pos) < 2:
+            print("用法: eval-compare <A runID> <B runID>   （A=基线, B=对照；同一 seed 的数据集才能逐题配对）")
+            return
+        try:
+            print(self.eval_svc.render_compare(pos[0], pos[1]))
+        except ValueError as e:
+            print("[x] %s" % e)
+
+    def cmd_eval_endpoints(self, _args):
+        eps = self.eval_svc.list_endpoints()
+        if not eps:
+            print("（尚未配置评测端点：编辑 config/endpoints.json 或 eval-endpoint-add <名称> ...）")
+            print("  示例: config/endpoints.example.json")
+            return
+        rows = []
+        for e in eps:
+            rows.append([e["name"], e.get("display_name") or "-", e.get("provider") or "-",
+                         e.get("model"), e.get("context_window") or "-",
+                         e.get("max_tokens") or "-", e.get("temperature"),
+                         _mask_key(e.get("api_key")), e.get("base_url"),
+                         "%.3g/%.3g" % (e["price_in"] or 0, e["price_out"] or 0)
+                         if (e.get("price_in") is not None or e.get("price_out") is not None) else "-"])
+        print(_table(["端点", "显示名", "供应商", "模型", "上下文", "max_tokens", "温度",
+                      "api_key", "Base URL", "元/Mtok(入/出)"], rows))
+        if self.eval_synced:
+            print("i 本次启动已从 config/endpoints.json 同步: %s" % ", ".join(self.eval_synced))
+
+    def cmd_eval_endpoint_add(self, args):
+        o = {}
+        rest = list(args)
+        flags = {"--display": "display_name", "--provider": "provider",
+                 "--base-url": "base_url", "--url": "base_url", "--api-key": "api_key",
+                 "--api-key-env": "api_key_env", "--model": "model",
+                 "--context": "context_window", "--context-window": "context_window",
+                 "--max-tokens": "max_tokens", "--temperature": "temperature",
+                 "--price-in": "price_in", "--price-out": "price_out"}
+        name = None
+        while rest:
+            tok = rest.pop(0)
+            if tok in flags and rest:
+                o[flags[tok]] = rest.pop(0)
+            elif not tok.startswith("-") and name is None:
+                name = tok
+            elif tok.startswith("-"):
+                print("[!] 未识别的选项: %s" % tok)
+        if not name:
+            print("用法: eval-endpoint-add <名称> --base-url <URL> --model <模型> --api-key-env <ENV> "
+                  "[--display 显示名] [--provider 供应商] [--context 262144] [--max-tokens 32764] "
+                  "[--temperature 0.0] [--price-in 元/百万入] [--price-out 元/百万出]")
+            return
+        o["name"] = name
+        try:
+            ep = self.eval_svc.save_endpoint(o)
+        except ValueError as e:
+            print("[x] %s" % e)
+            return
+        print("[ok] 已保存端点 %s（%s / %s，key %s）" % (
+            ep["name"], ep["model"], ep["base_url"],
+            "已配置 " + _mask_key(ep["api_key"]) if ep.get("api_key") else "未配置"))
+        print("i 提示: 运行时会按环境变量读取 api_key_env；需要持久化 key 时用 --api-key 或写入 config/endpoints.json")
+
+    def cmd_eval_endpoint_del(self, args):
+        if not args or args[0].startswith("-"):
+            print("用法: eval-endpoint-del <名称>")
+            return
+        ok = self.eval_svc.delete_endpoint(args[0])
+        print("[ok] 已删除端点 %s" % args[0] if ok else "[x] 端点不存在: %s" % args[0])
+
+    def cmd_eval_endpoint_test(self, args):
+        if not args or args[0].startswith("-"):
+            print("用法: eval-endpoint-test <名称>")
+            return
+        try:
+            r = self.eval_svc.test_endpoint(args[0])
+        except ValueError as e:
+            print("[x] %s" % e)
+            return
+        if r["ok"]:
+            print("[ok] %s 连通（HTTP %s，%.2fs），模型列表: %s" % (
+                args[0], r["status_code"], r["latency_s"] or 0.0,
+                ", ".join(r["models"][:12]) or "-"))
+        else:
+            print("[x] %s 不可用: HTTP %s %s" % (args[0], r.get("status_code"), r.get("error")))
+
     # ---------- 辅助 ----------
     def _offer_password(self, retry):
         try:
@@ -620,7 +889,7 @@ class Cli:
             if cmd in ("quit", "exit", "q"):
                 return 0
             elif cmd in ("help", "h", "?"):
-                print(HELP)
+                print(HELP + EVAL_HELP)
             elif cmd in ("list", "ls"):
                 self.cmd_list(args)
             elif cmd == "config":
@@ -660,6 +929,24 @@ class Cli:
                 self.cmd_sim_del(args)
             elif cmd in ("sim-calibrate", "simcalibrate"):
                 self.cmd_sim_calibrate(args)
+            elif cmd == "eval":
+                self.cmd_eval(args)
+            elif cmd in ("eval-list", "evallist"):
+                self.cmd_eval_list(args)
+            elif cmd in ("eval-show", "evalshow"):
+                self.cmd_eval_show(args)
+            elif cmd in ("eval-del", "evaldelete"):
+                self.cmd_eval_del(args)
+            elif cmd in ("eval-compare", "evalcompare"):
+                self.cmd_eval_compare(args)
+            elif cmd in ("eval-endpoints", "evalendpoints"):
+                self.cmd_eval_endpoints(args)
+            elif cmd in ("eval-endpoint-add", "evalendpointadd"):
+                self.cmd_eval_endpoint_add(args)
+            elif cmd in ("eval-endpoint-del", "evalendpointdel"):
+                self.cmd_eval_endpoint_del(args)
+            elif cmd in ("eval-endpoint-test", "evalendpointtest"):
+                self.cmd_eval_endpoint_test(args)
             elif cmd == "web":
                 self.cmd_web(args)
             else:
@@ -678,6 +965,15 @@ def _bench_score(run) -> str:
     vals = [s.get("output_tok_per_s") for s in (run.get("summary") or [])
             if s.get("output_tok_per_s")]
     return _f(max(vals)) if vals else "-"
+
+
+def _mask_key(s) -> str:
+    s = str(s or "")
+    if not s:
+        return "-"
+    if len(s) <= 8:
+        return s[:2] + "***"
+    return s[:6] + "…" + s[-4:]
 
 
 def _table(headers, rows) -> str:
@@ -747,14 +1043,47 @@ def build_parser():
     p.add_argument("sim_id")
     p = sub.add_parser("sim-calibrate", help="用实测 bench 场景校准模拟因子")
     p.add_argument("opts", nargs=argparse.REMAINDER, help="别名与校准选项")
+    p = sub.add_parser("eval", help="对 OpenAI 兼容端点做模型能力评测")
+    p.add_argument("opts", nargs=argparse.REMAINDER, help="端点名与 eval 选项")
+    p = sub.add_parser("eval-list", help="评测运行历史列表")
+    p.add_argument("opts", nargs=argparse.REMAINDER)
+    p = sub.add_parser("eval-show", help="展示某次评测（--failures 列出失败用例）")
+    p.add_argument("opts", nargs=argparse.REMAINDER)
+    p = sub.add_parser("eval-del", help="删除某次评测（含轨迹文件）")
+    p.add_argument("opts", nargs=argparse.REMAINDER)
+    p = sub.add_parser("eval-compare", help="两次评测按用例配对对比")
+    p.add_argument("opts", nargs=argparse.REMAINDER)
+    p = sub.add_parser("eval-endpoints", help="列出评测端点")
+    p.add_argument("opts", nargs=argparse.REMAINDER)
+    p = sub.add_parser("eval-endpoint-add", help="新增/更新评测端点")
+    p.add_argument("opts", nargs=argparse.REMAINDER)
+    p = sub.add_parser("eval-endpoint-del", help="删除评测端点")
+    p.add_argument("opts", nargs=argparse.REMAINDER)
+    p = sub.add_parser("eval-endpoint-test", help="评测端点连通性测试")
+    p.add_argument("opts", nargs=argparse.REMAINDER)
     p = sub.add_parser("serve", help="启动 Web 控制台")
     p.add_argument("--port", type=int, default=5000)
     return ap
 
 
+_EVAL_CMDS = ("eval", "eval-list", "eval-show", "eval-del", "eval-compare",
+              "eval-endpoints", "eval-endpoint-add", "eval-endpoint-del",
+              "eval-endpoint-test")
+
+
 def main(argv=None):
-    ap = build_parser()
-    ns = ap.parse_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] in _EVAL_CMDS:
+        # eval 系命令的选项全部自己解析（支持任意顺序与以 -- 开头），不交给 argparse 的 REMAINDER
+        ns = argparse.Namespace(cmd=raw[0], opts=raw[1:])
+        if any(t in ("-h", "--help") for t in raw[1:]):
+            print(EVAL_HELP)
+            return 0
+    else:
+        ap = build_parser()
+        ns, unknown = ap.parse_known_args(raw)
+        if unknown:
+            ap.error("unrecognized arguments: %s" % " ".join(unknown))
     cli = Cli()
     if ns.cmd is None:
         return cli.loop()
@@ -796,6 +1125,24 @@ def main(argv=None):
         cli.cmd_sim_del([ns.sim_id])
     elif ns.cmd == "sim-calibrate":
         cli.cmd_sim_calibrate(ns.opts)
+    elif ns.cmd == "eval":
+        cli.cmd_eval(ns.opts)
+    elif ns.cmd == "eval-list":
+        cli.cmd_eval_list(ns.opts)
+    elif ns.cmd == "eval-show":
+        cli.cmd_eval_show(ns.opts)
+    elif ns.cmd == "eval-del":
+        cli.cmd_eval_del(ns.opts)
+    elif ns.cmd == "eval-compare":
+        cli.cmd_eval_compare(ns.opts)
+    elif ns.cmd == "eval-endpoints":
+        cli.cmd_eval_endpoints(ns.opts)
+    elif ns.cmd == "eval-endpoint-add":
+        cli.cmd_eval_endpoint_add(ns.opts)
+    elif ns.cmd == "eval-endpoint-del":
+        cli.cmd_eval_endpoint_del(ns.opts)
+    elif ns.cmd == "eval-endpoint-test":
+        cli.cmd_eval_endpoint_test(ns.opts)
     elif ns.cmd == "serve":
         cli.cmd_web([str(ns.port)])
     return 0

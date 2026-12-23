@@ -1,0 +1,19 @@
+{
+  "_comment": "评测端点模板。复制为 config/endpoints.json（已 gitignore）并填入真实 base_url / api_key；也可用 api_key_env 引用环境变量避免明文落盘。启动 CLI/Web 时按 name 自动 upsert 到 SQLite（eval_endpoints）。",
+  "endpoints": [
+    {
+      "name": "example-openai-compat",
+      "display_name": "示例端点 · 任意 OpenAI 兼容服务",
+      "provider": "vllm",
+      "base_url": "https://your-host.example.com/v1",
+      "api_key_env": "MY_EVAL_API_KEY",
+      "model": "your-model-name",
+      "context_window": 131072,
+      "max_tokens": 16384,
+      "temperature": 0.0,
+      "price_in": null,
+      "price_out": null,
+      "extra": {}
+    }
+  ]
+}

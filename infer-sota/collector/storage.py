@@ -110,6 +110,54 @@ CREATE TABLE IF NOT EXISTS sim_calibrations (
     source_runs   TEXT DEFAULT '[]',           -- 校准来源 run 列表
     calibrated_at TEXT DEFAULT ''
 );
+
+-- ---------------- 模型 API 评测（evals） ----------------
+CREATE TABLE IF NOT EXISTS eval_endpoints (
+    name           TEXT PRIMARY KEY,           -- 端点名（如 uaibasic-dsv41-262k）
+    display_name   TEXT DEFAULT '',
+    provider       TEXT DEFAULT 'vllm',        -- vllm | openai-compatible | ...
+    base_url       TEXT NOT NULL,              -- OpenAI 兼容根地址（可带 /v1）
+    api_key        TEXT DEFAULT '',
+    model          TEXT NOT NULL,
+    context_window INTEGER DEFAULT 0,
+    max_tokens     INTEGER DEFAULT 0,          -- 模型输出上限（仅记录；单请求上限由套件决定）
+    temperature    REAL DEFAULT 0.0,
+    price_in       REAL,                       -- 元 / 百万输入 token（可选，用于估算成本）
+    price_out      REAL,                       -- 元 / 百万输出 token（可选）
+    extra          TEXT DEFAULT '{}',
+    created_at     TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS eval_runs (
+    id           TEXT PRIMARY KEY,             -- E+yyyymmddHHMMSSmmm
+    endpoint     TEXT NOT NULL,                -- 端点名
+    model        TEXT DEFAULT '',
+    collected_at TEXT NOT NULL,
+    status       TEXT DEFAULT 'running',       -- running | ok | error | dry
+    suites       TEXT DEFAULT '[]',            -- 本次评测套件列表
+    config       TEXT DEFAULT '{}',            -- seed/limit/repeat/options/校准等
+    summary      TEXT DEFAULT '{}',            -- 各套件通过率/用量/成本汇总
+    error        TEXT,
+    started_at   TEXT DEFAULT '',
+    finished_at  TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_eval_runs_endpoint ON eval_runs(endpoint, collected_at DESC);
+
+CREATE TABLE IF NOT EXISTS eval_cases (
+    run_id       TEXT NOT NULL,
+    case_key     TEXT NOT NULL,                -- 套件:用例[#rN]（重复采样带 #rN）
+    suite        TEXT NOT NULL,
+    kind         TEXT DEFAULT '',
+    status       TEXT DEFAULT 'ok',            -- ok | error | unsupported
+    payload      TEXT DEFAULT '{}',            -- 用例元信息（check/约束/needle 等，不含大 prompt）
+    response     TEXT DEFAULT '{}',            -- content/reasoning/tool_calls/usage/latency/finish_reason
+    score        TEXT DEFAULT '{}',            -- pass/score/checks/detail
+    raw_file     TEXT DEFAULT '',
+    duration_s   REAL,
+    PRIMARY KEY (run_id, case_key),
+    FOREIGN KEY (run_id) REFERENCES eval_runs(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_eval_cases_suite ON eval_cases(run_id, suite);
 """
 
 GPU_COLUMNS = ["collection_id", "gpu_index", "name", "uuid", "serial", "driver_version",
@@ -503,18 +551,179 @@ class Store:
             out.append(d)
         return out
 
+    # ---------------- 模型 API 评测（evals） ----------------
+    def upsert_eval_endpoint(self, ep: dict):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT created_at FROM eval_endpoints WHERE name=?", (ep["name"],)).fetchone()
+            created = row["created_at"] if row is not None and row["created_at"] else now_str()
+            self._conn.execute(
+                """INSERT INTO eval_endpoints(name, display_name, provider, base_url, api_key,
+                       model, context_window, max_tokens, temperature, price_in, price_out,
+                       extra, created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(name) DO UPDATE SET
+                       display_name=excluded.display_name, provider=excluded.provider,
+                       base_url=excluded.base_url, api_key=excluded.api_key,
+                       model=excluded.model, context_window=excluded.context_window,
+                       max_tokens=excluded.max_tokens, temperature=excluded.temperature,
+                       price_in=excluded.price_in, price_out=excluded.price_out,
+                       extra=excluded.extra""",
+                (ep["name"], ep.get("display_name") or "", ep.get("provider") or "vllm",
+                 str(ep["base_url"]).strip().rstrip("/"), ep.get("api_key") or "",
+                 ep["model"], int(ep.get("context_window") or 0),
+                 int(ep.get("max_tokens") or 0),
+                 float(ep.get("temperature") if ep.get("temperature") is not None else 0.0),
+                 ep.get("price_in"), ep.get("price_out"),
+                 json.dumps(ep.get("extra") or {}, ensure_ascii=False), created))
+            self._conn.commit()
+
+    def get_eval_endpoint(self, name):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM eval_endpoints WHERE name=?", (name,)).fetchone()
+        return self._eval_endpoint_row(row) if row is not None else None
+
+    def list_eval_endpoints(self):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM eval_endpoints ORDER BY name").fetchall()
+        return [self._eval_endpoint_row(r) for r in rows]
+
+    def delete_eval_endpoint(self, name) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM eval_endpoints WHERE name=?", (name,))
+            self._conn.commit()
+        return cur.rowcount > 0
+
+    @staticmethod
+    def _eval_endpoint_row(r) -> dict:
+        d = dict(r)
+        try:
+            d["extra"] = json.loads(d.get("extra") or "{}")
+        except ValueError:
+            d["extra"] = {}
+        return d
+
+    def has_eval_run(self, rid) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM eval_runs WHERE id=?", (rid,)).fetchone()
+        return row is not None
+
+    def save_eval_run(self, run_row: dict):
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO eval_runs(id, endpoint, model, collected_at, status, suites,
+                       config, summary, error, started_at, finished_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET
+                       endpoint=excluded.endpoint, model=excluded.model,
+                       status=excluded.status, suites=excluded.suites,
+                       config=excluded.config, summary=excluded.summary,
+                       error=excluded.error, started_at=excluded.started_at,
+                       finished_at=excluded.finished_at""",
+                (run_row["id"], run_row.get("endpoint") or "", run_row.get("model") or "",
+                 run_row.get("collected_at") or now_str(),
+                 run_row.get("status") or "running",
+                 json.dumps(run_row.get("suites") or [], ensure_ascii=False),
+                 json.dumps(run_row.get("config") or {}, ensure_ascii=False),
+                 json.dumps(run_row.get("summary") or {}, ensure_ascii=False),
+                 run_row.get("error"),
+                 run_row.get("started_at") or "", run_row.get("finished_at") or ""))
+            self._conn.commit()
+
+    @staticmethod
+    def _eval_run_row(r) -> dict:
+        d = dict(r)
+        for col, default in (("suites", "[]"), ("config", "{}"), ("summary", "{}")):
+            try:
+                d[col] = json.loads(d.get(col) or default)
+            except ValueError:
+                d[col] = json.loads(default)
+        return d
+
+    def list_eval_runs(self, endpoint=None, limit=20) -> list:
+        q = "SELECT * FROM eval_runs"
+        args = []
+        if endpoint:
+            q += " WHERE endpoint=?"
+            args.append(endpoint)
+        q += " ORDER BY id DESC LIMIT ?"
+        args.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(q, args).fetchall()
+        return [self._eval_run_row(r) for r in rows]
+
+    def get_eval_run(self, rid, with_cases=False):
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM eval_runs WHERE id=?", (rid,)).fetchone()
+            if row is None:
+                return None
+            d = self._eval_run_row(row)
+            if with_cases:
+                crows = self._conn.execute(
+                    "SELECT * FROM eval_cases WHERE run_id=? ORDER BY suite, case_key",
+                    (rid,)).fetchall()
+                d["cases"] = [self._eval_case_row(cr) for cr in crows]
+        return d
+
+    def delete_eval_run(self, rid) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM eval_runs WHERE id=?", (rid,))
+            self._conn.commit()
+        return cur.rowcount > 0
+
+    @staticmethod
+    def _eval_case_row(r) -> dict:
+        d = dict(r)
+        for col in ("payload", "response", "score"):
+            try:
+                d[col] = json.loads(d.get(col) or "{}")
+            except ValueError:
+                d[col] = {}
+        return d
+
+    def save_eval_case(self, case_row: dict):
+        with self._lock:
+            self._conn.execute(
+                """INSERT OR REPLACE INTO eval_cases(run_id, case_key, suite, kind, status,
+                       payload, response, score, raw_file, duration_s)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (case_row["run_id"], case_row["case_key"], case_row.get("suite") or "",
+                 case_row.get("kind") or "", case_row.get("status") or "ok",
+                 json.dumps(case_row.get("payload") or {}, ensure_ascii=False),
+                 json.dumps(case_row.get("response") or {}, ensure_ascii=False),
+                 json.dumps(case_row.get("score") or {}, ensure_ascii=False),
+                 case_row.get("raw_file") or "", case_row.get("duration_s")))
+            self._conn.commit()
+
+    def get_eval_cases(self, rid, suite=None) -> list:
+        q = "SELECT * FROM eval_cases WHERE run_id=?"
+        args = [rid]
+        if suite:
+            q += " AND suite=?"
+            args.append(suite)
+        q += " ORDER BY suite, case_key"
+        with self._lock:
+            rows = self._conn.execute(q, args).fetchall()
+        return [self._eval_case_row(r) for r in rows]
+
     # ---------------- stats ----------------
     def stats(self) -> dict:
         with self._lock:
             n_servers = self._conn.execute("SELECT COUNT(*) FROM servers").fetchone()[0]
             n_coll = self._conn.execute("SELECT COUNT(*) FROM collections").fetchone()[0]
             n_bench = self._conn.execute("SELECT COUNT(*) FROM bench_runs").fetchone()[0]
+            n_eval = self._conn.execute("SELECT COUNT(*) FROM eval_runs").fetchone()[0]
             last = self._conn.execute(
                 "SELECT alias, collected_at, gpu_count FROM collections ORDER BY id DESC LIMIT 1"
             ).fetchone()
         if last:
             return {"servers": n_servers, "collections": n_coll, "bench_runs": n_bench,
+                    "eval_runs": n_eval,
                     "gpus_last": last["gpu_count"] or 0,
                     "last_alias": last["alias"], "last_time": last["collected_at"]}
         return {"servers": n_servers, "collections": n_coll, "bench_runs": n_bench,
+                "eval_runs": n_eval,
                 "gpus_last": 0, "last_alias": "-", "last_time": "-"}

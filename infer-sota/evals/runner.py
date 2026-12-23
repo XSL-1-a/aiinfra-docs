@@ -1,0 +1,430 @@
+# -*- coding: utf-8 -*-
+"""评测编排：建用例 → 并发请求端点 → 程序化打分 → 落库（eval_runs / eval_cases）+ 原始 JSONL。
+
+一次 run = 选定套件 × 可选 --limit × 可选 --repeat（重复采样测方差）。
+用例数据集来自 4 个公开基准（固定数据 + seed 抽样），打分只依赖程序化 checker（对齐官方规则）。
+"""
+import hashlib
+import json
+import os
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from . import DEFAULT_MAX_TOKENS, DEFAULT_TEMPERATURE, SUITE_LABELS, SUITE_NAMES
+from . import suites as suites_mod
+from .client import ChatClient
+
+RAW_KEEP_REASONING_CHARS = 4000
+RAW_KEEP_REPLY_CHARS = 4000
+RAW_INCLUDE_PROMPT_MAX_CHARS = 12000
+
+
+def gen_eval_id(store) -> str:
+    """评测运行唯一 ID：E + yyyymmddHHMMSSmmm（撞车自动顺延 + uuid 兜底）。"""
+    for _ in range(60):
+        t = time.time()
+        rid = "E" + time.strftime("%Y%m%d%H%M%S") + "%03d" % int(t % 1 * 1000)
+        if not store.has_eval_run(rid):
+            return rid
+        time.sleep(0.003)
+    return "E" + time.strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:4]
+
+
+def client_from_endpoint(ep: dict, timeout=600) -> ChatClient:
+    return ChatClient(ep["base_url"], ep.get("api_key") or "", ep["model"],
+                      timeout=timeout)
+
+
+def _case_prompt_chars(case) -> int:
+    if case.get("turns"):
+        return sum(len(t) for t in case["turns"])
+    return sum(len(m.get("content") or "") for m in case.get("messages") or [])
+
+
+def _case_prompt_snapshot(case):
+    """小用例才把 prompt 原文写进轨迹；长上下文只保留 meta。"""
+    if _case_prompt_chars(case) > RAW_INCLUDE_PROMPT_MAX_CHARS:
+        return None
+    if case.get("turns"):
+        return {"turns": case["turns"]}
+    return {"messages": case.get("messages")}
+
+
+def execute_case(client: ChatClient, case: dict, temperature: float, timeout_params=None):
+    """执行单个用例（单轮或多轮脚本对话），返回统一 output dict。"""
+    req = dict(case.get("request") or {})
+    params = {"temperature": temperature}
+    for k in ("max_tokens", "tools", "tool_choice", "response_format", "top_p", "seed"):
+        if req.get(k) is not None:
+            params[k] = req[k]
+    if params.get("max_tokens") is None:
+        params["max_tokens"] = DEFAULT_MAX_TOKENS.get(case["suite"], 2048)
+
+    turns = case.get("turns")
+    if turns:
+        messages = []
+        replies, finish_reasons = [], []
+        usage_total = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+                       "reasoning_tokens": 0}
+        t0 = time.perf_counter()
+        requests_n = 0
+        last = None
+        for i, user_text in enumerate(turns):
+            messages.append({"role": "user", "content": user_text})
+            last = client.chat(messages, **params)
+            requests_n += 1
+            for k in usage_total:
+                usage_total[k] += int((last.usage or {}).get(k) or 0)
+            if not last.ok:
+                return {
+                    "ok": False, "error": last.error, "error_type": last.error_type,
+                    "status_code": last.status_code,
+                    "content": "", "reasoning": "", "tool_calls": [],
+                    "finish_reason": last.finish_reason,
+                    "usage": usage_total, "latency_s": round(time.perf_counter() - t0, 3),
+                    "attempts": requests_n, "requests": requests_n, "turns": i + 1,
+                    "replies": replies, "finish_reasons": finish_reasons,
+                    "truncated": any(fr == "length" for fr in finish_reasons),
+                    "failed_turn": i + 1,
+                }
+            replies.append(last.content or "")
+            finish_reasons.append(last.finish_reason)
+            messages.append({"role": "assistant", "content": last.content or ""})
+        return {
+            "ok": True, "error": None, "error_type": None, "status_code": 200,
+            "content": last.content or "", "reasoning": last.reasoning or "",
+            "tool_calls": last.tool_calls or [], "finish_reason": last.finish_reason,
+            "usage": usage_total, "latency_s": round(time.perf_counter() - t0, 3),
+            "attempts": requests_n, "requests": requests_n, "turns": len(turns),
+            "replies": replies, "finish_reasons": finish_reasons,
+            "truncated": any(fr == "length" for fr in finish_reasons),
+        }
+
+    r = client.chat(case.get("messages") or [], **params)
+    usage = dict(r.usage or {})
+    return {
+        "ok": bool(r.ok), "error": r.error, "error_type": r.error_type,
+        "status_code": r.status_code,
+        "content": r.content or "", "reasoning": r.reasoning or "",
+        "tool_calls": r.tool_calls or [], "finish_reason": r.finish_reason,
+        "usage": usage, "latency_s": round(float(r.latency_s or 0.0), 3),
+        "attempts": r.attempts or 1, "requests": 1, "turns": 1,
+        "replies": [r.content or ""] if r.ok else [],
+        "finish_reasons": [r.finish_reason] if r.ok else [],
+        "truncated": r.finish_reason == "length",
+    }
+
+
+def _prompt_of(case):
+    """题面载荷：单轮用 messages，多轮用 turns（不含 request/check）。"""
+    return case.get("messages") if case.get("messages") is not None else case.get("turns")
+
+
+def prompt_digest(case) -> str:
+    """题面摘要（12 位）：eval-compare 用它判断同 case_key 的两条记录题干是否一致。"""
+    raw = json.dumps(_prompt_of(case), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def dataset_fingerprint(cases_by_suite: dict, seed: int, repeat: int) -> str:
+    """数据集指纹：覆盖题号/类型/题面/评分规则/meta + seed + repeat。
+
+    题面（messages/turns）也参与哈希：任何 prompt 改动都会换指纹，
+    eval-compare 才不会把“题干不同但 case_key 相同”的两次运行静默配对。
+    """
+    h = hashlib.sha256()
+    for name in sorted(cases_by_suite):
+        for c in cases_by_suite[name]:
+            h.update(json.dumps([c["case_key"], c["suite"], c.get("kind"),
+                                 _prompt_of(c), c.get("request"),
+                                 c.get("check"), c.get("meta")],
+                                sort_keys=True, ensure_ascii=False).encode("utf-8"))
+            h.update(b"\n")
+    h.update(("seed=%s;repeat=%s" % (seed, repeat)).encode("utf-8"))
+    return h.hexdigest()[:16]
+
+
+def build_plan(suites, seed=0, limit=None, options=None):
+    """只构建用例（不请求 API），返回 {suite: [case]}。"""
+    out = {}
+    for name in suites:
+        out[name] = suites_mod.build_cases(name, seed=seed, limit=limit, options=options)
+    return out
+
+
+def plan_summary(cases_by_suite: dict) -> dict:
+    plan = {}
+    for name, cases in cases_by_suite.items():
+        kinds = {}
+        for c in cases:
+            kinds[c.get("kind") or "-"] = kinds.get(c.get("kind") or "-", 0) + 1
+        plan[name] = {
+            "label": SUITE_LABELS.get(name, name),
+            "cases": len(cases),
+            "kinds": kinds,
+            "sample_keys": [c["case_key"] for c in cases[:4]],
+            "approx_prompt_chars": sum(_case_prompt_chars(c) for c in cases),
+        }
+    return plan
+
+
+def _new_suite_acc():
+    return {"cases": 0, "passed": 0, "score_sum": 0.0, "errors": 0, "unsupported": 0,
+            "truncated": 0, "requests": 0,
+            "prompt_tokens": 0, "completion_tokens": 0, "reasoning_tokens": 0,
+            "total_tokens": 0, "latency_sum": 0.0, "by_kind": {}}
+
+
+def _acc_add(acc, kind, output, score, status):
+    acc["cases"] += 1
+    acc["passed"] += 1 if score.get("pass") else 0
+    acc["score_sum"] += float(score.get("score") or 0.0)
+    acc["errors"] += 1 if status == "error" else 0
+    acc["unsupported"] += 1 if status == "unsupported" else 0
+    acc["truncated"] += 1 if output.get("truncated") else 0
+    acc["requests"] += int(output.get("requests") or 1)
+    u = output.get("usage") or {}
+    for k in ("prompt_tokens", "completion_tokens", "reasoning_tokens", "total_tokens"):
+        acc[k] += int(u.get(k) or 0)
+    acc["latency_sum"] += float(output.get("latency_s") or 0.0)
+    bk = acc["by_kind"].setdefault(kind or "-", {"cases": 0, "passed": 0, "score_sum": 0.0})
+    bk["cases"] += 1
+    bk["passed"] += 1 if score.get("pass") else 0
+    bk["score_sum"] += float(score.get("score") or 0.0)
+
+
+def _finalize_summary(accs: dict, cases_by_suite: dict, ep: dict, seed, limit, repeat,
+                      temperature, options, fp, duration_s) -> dict:
+    price_in = ep.get("price_in")
+    price_out = ep.get("price_out")
+    suites_out = {}
+    tot = {"cases": 0, "passed": 0, "errors": 0, "unsupported": 0, "truncated": 0,
+           "requests": 0, "prompt_tokens": 0, "completion_tokens": 0,
+           "reasoning_tokens": 0, "total_tokens": 0, "latency_sum": 0.0, "est_cost": 0.0}
+    for name in [n for n in SUITE_NAMES if n in accs] + [n for n in accs if n not in SUITE_NAMES]:
+        a = accs[name]
+        n = a["cases"]
+        by_kind = {}
+        for k, v in a["by_kind"].items():
+            by_kind[k] = {"cases": v["cases"], "passed": v["passed"],
+                          "pass_rate": round(v["passed"] / v["cases"], 4) if v["cases"] else 0.0,
+                          "score": round(v["score_sum"] / v["cases"], 4) if v["cases"] else 0.0}
+        cost = None
+        if price_in is not None or price_out is not None:
+            cost = round((a["prompt_tokens"] * float(price_in or 0)
+                          + a["completion_tokens"] * float(price_out or 0)) / 1e6, 4)
+            tot["est_cost"] += cost or 0.0
+        suites_out[name] = {
+            "label": SUITE_LABELS.get(name, name),
+            "cases": n, "dataset_cases": len(cases_by_suite.get(name, [])),
+            "passed": a["passed"],
+            "pass_rate": round(a["passed"] / n, 4) if n else 0.0,
+            "score": round(a["score_sum"] / n, 4) if n else 0.0,
+            "errors": a["errors"], "unsupported": a["unsupported"],
+            "truncated": a["truncated"], "requests": a["requests"],
+            "prompt_tokens": a["prompt_tokens"],
+            "completion_tokens": a["completion_tokens"],
+            "reasoning_tokens": a["reasoning_tokens"],
+            "total_tokens": a["total_tokens"],
+            "avg_latency_s": round(a["latency_sum"] / n, 2) if n else 0.0,
+            "est_cost": cost,
+            "by_kind": by_kind,
+        }
+        for k in ("cases", "passed", "errors", "unsupported", "truncated", "requests",
+                  "prompt_tokens", "completion_tokens", "reasoning_tokens", "total_tokens"):
+            tot[k] += a[k]
+        tot["latency_sum"] += a["latency_sum"]
+    tot["pass_rate"] = round(tot["passed"] / tot["cases"], 4) if tot["cases"] else 0.0
+    tot["avg_latency_s"] = round(tot["latency_sum"] / tot["cases"], 2) if tot["cases"] else 0.0
+    tot["est_cost"] = round(tot["est_cost"], 4) if (price_in is not None or price_out is not None) else None
+    return {
+        "suites": suites_out,
+        "totals": {k: v for k, v in tot.items() if k != "latency_sum"},
+        "dataset_fingerprint": fp,
+        "seed": seed, "limit": limit, "repeat": repeat,
+        "temperature": temperature,
+        "endpoint": {"name": ep.get("name"), "model": ep.get("model"),
+                     "base_url": ep.get("base_url"), "provider": ep.get("provider")},
+        "options": options or {},
+        "duration_s": round(duration_s, 2),
+    }
+
+
+def run_eval(store, endpoint, suites=None, limit=None, repeat=1, seed=0, conc=4,
+             log=print, options=None, client=None, timeout=600, dry=False):
+    """执行一次评测并落库，返回 run dict（含 summary）。
+
+    endpoint : 端点 dict（来自 store.get_eval_endpoint），至少含 name/base_url/model；
+               也接受字符串（按名字查库）。
+    client   : 可注入（测试用假客户端）；None 时按 endpoint 构造 ChatClient。
+    dry      : 只构建数据集并打印计划，不请求端点、不落库。
+    """
+    if isinstance(endpoint, str):
+        ep = store.get_eval_endpoint(endpoint)
+        if ep is None:
+            raise ValueError("端点不存在: %s（先 eval-endpoint-add 或编辑 config/endpoints.json）" % endpoint)
+    else:
+        ep = dict(endpoint)
+    names = suites_mod.resolve_suites(suites)
+    limit = int(limit) if limit else None
+    repeat = max(1, int(repeat or 1))
+    conc = max(1, int(conc or 1))
+    seed = int(seed or 0)
+    temperature = float(ep.get("temperature") if ep.get("temperature") is not None
+                        else DEFAULT_TEMPERATURE)
+    options = dict(options or {})
+
+    cases_by_suite = build_plan(names, seed=seed, limit=limit, options=options)
+    fp = dataset_fingerprint(cases_by_suite, seed, repeat)
+    plan = plan_summary(cases_by_suite)
+
+    if dry:
+        log("数据集计划（dry-run，不请求端点）: seed=%d limit=%s repeat=%d" % (seed, limit, repeat))
+        for name in names:
+            p = plan[name]
+            log("  %-22s %3d 题  kinds=%s  样例=%s" % (
+                name, p["cases"], p["kinds"], ", ".join(p["sample_keys"])))
+        return {"dry": True, "plan": plan, "suites": names, "seed": seed,
+                "limit": limit, "repeat": repeat, "dataset_fingerprint": fp,
+                "options": options}
+
+    if client is None:
+        client = client_from_endpoint(ep, timeout=timeout)
+
+    run_id = gen_eval_id(store)
+    started = time.strftime("%Y-%m-%d %H:%M:%S")
+    config = {"seed": seed, "limit": limit, "repeat": repeat, "conc": conc,
+              "temperature": temperature, "options": options,
+              "timeout_s": timeout, "dataset_fingerprint": fp}
+    run_row = {"id": run_id, "endpoint": ep.get("name") or "", "model": ep.get("model") or "",
+               "collected_at": started, "status": "running", "suites": names,
+               "config": config, "summary": {}, "error": None,
+               "started_at": started, "finished_at": ""}
+    store.save_eval_run(run_row)
+
+    raw_dir = os.path.join(os.path.dirname(os.path.abspath(store.db_path)), "evals", run_id)
+    os.makedirs(raw_dir, exist_ok=True)
+    raw_paths = {name: os.path.join(raw_dir, name + ".jsonl") for name in names}
+    raw_files = {name: open(raw_paths[name], "w", encoding="utf-8", newline="\n")
+                 for name in names}
+    raw_lock = threading.Lock()
+    accs = {name: _new_suite_acc() for name in names}
+    suite_total = {name: 0 for name in names}
+    for name in names:
+        suite_total[name] = len(cases_by_suite[name]) * repeat
+    suite_done = {name: 0 for name in names}
+    t_start = time.perf_counter()
+
+    log("评测启动 %s：端点=%s 模型=%s 套件=%s 题量=%d×%d 并发=%d seed=%d 指纹=%s" % (
+        run_id, ep.get("name"), ep.get("model"), ",".join(names),
+        sum(len(v) for v in cases_by_suite.values()), repeat, conc, seed, fp))
+
+    def do_one(suite, case, rep):
+        output = execute_case(client, case, temperature)
+        try:
+            score = suites_mod.score(suite, case, output)
+        except Exception as e:   # 打分器 bug 不应中断整轮
+            score = {"pass": False, "score": 0.0,
+                     "checks": [{"name": "scorer", "pass": False, "detail": repr(e)}],
+                     "detail": "打分异常: %r" % (e,)}
+        status = score.pop("status", None) or ("ok" if output.get("ok") else "error")
+        key = case["case_key"] if repeat == 1 else "%s#r%d" % (case["case_key"], rep + 1)
+        return suite, case, rep, key, output, score, status
+
+    tasks = []
+    with ThreadPoolExecutor(max_workers=conc) as pool:
+        for rep in range(repeat):
+            for name in names:
+                for case in cases_by_suite[name]:
+                    tasks.append(pool.submit(do_one, name, case, rep))
+        for fut in as_completed(tasks):
+            try:
+                suite, case, rep, key, output, score, status = fut.result()
+            except Exception as e:
+                log("  [x] 任务异常: %r" % (e,))
+                continue
+            kind = case.get("kind") or ""
+            _acc_add(accs[suite], kind, output, score, status)
+            suite_done[suite] += 1
+            # ---- 轨迹 JSONL ----
+            rec = {
+                "run_id": run_id, "case_key": key, "suite": suite, "kind": kind,
+                "status": status, "temperature": temperature,
+                "meta": case.get("meta") or {},
+                "check": case.get("check") or {},
+                "prompt": _case_prompt_snapshot(case),
+                "output": {
+                    "ok": output.get("ok"), "error": output.get("error"),
+                    "error_type": output.get("error_type"),
+                    "status_code": output.get("status_code"),
+                    "content": output.get("content"),
+                    "reasoning": (output.get("reasoning") or "")[:RAW_KEEP_REASONING_CHARS],
+                    "tool_calls": output.get("tool_calls"),
+                    "finish_reason": output.get("finish_reason"),
+                    "finish_reasons": output.get("finish_reasons"),
+                    "usage": output.get("usage"), "latency_s": output.get("latency_s"),
+                    "attempts": output.get("attempts"), "requests": output.get("requests"),
+                    "turns": output.get("turns"),
+                    "replies": [str(x)[:RAW_KEEP_REPLY_CHARS] for x in (output.get("replies") or [])],
+                    "truncated": output.get("truncated"),
+                },
+                "score": score,
+                "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            with raw_lock:
+                raw_files[suite].write(json.dumps(rec, ensure_ascii=False) + "\n")
+                raw_files[suite].flush()
+            # ---- 落库 ----
+            try:
+                store.save_eval_case({
+                    "run_id": run_id, "case_key": key, "suite": suite, "kind": kind,
+                    "status": status,
+                    "payload": {"meta": case.get("meta") or {},
+                                "check": case.get("check") or {},
+                                "prompt_sha": prompt_digest(case),
+                                "prompt_chars": _case_prompt_chars(case)},
+                    "response": {
+                        "ok": output.get("ok"), "error": output.get("error"),
+                        "error_type": output.get("error_type"),
+                        "status_code": output.get("status_code"),
+                        "content": output.get("content"),
+                        "reasoning": (output.get("reasoning") or "")[:RAW_KEEP_REASONING_CHARS],
+                        "tool_calls": output.get("tool_calls"),
+                        "finish_reason": output.get("finish_reason"),
+                        "usage": output.get("usage"),
+                        "latency_s": output.get("latency_s"),
+                        "attempts": output.get("attempts"), "turns": output.get("turns"),
+                        "replies": [str(x)[:RAW_KEEP_REPLY_CHARS] for x in (output.get("replies") or [])],
+                        "truncated": output.get("truncated"),
+                    },
+                    "score": score, "raw_file": raw_paths[suite],
+                    "duration_s": output.get("latency_s"),
+                })
+            except Exception as e:
+                log("  [x] 落库失败 %s: %r" % (key, e))
+            if suite_done[suite] == suite_total[suite]:
+                a = accs[suite]
+                log("  ✓ %-22s %d/%d 通过（%.1f%%）  平均分 %.3f  tokens=%d+%d  %.1fs" % (
+                    suite, a["passed"], a["cases"],
+                    100.0 * a["passed"] / max(1, a["cases"]),
+                    a["score_sum"] / max(1, a["cases"]),
+                    a["prompt_tokens"], a["completion_tokens"], a["latency_sum"]))
+
+    for f in raw_files.values():
+        try:
+            f.close()
+        except Exception:
+            pass
+
+    duration = time.perf_counter() - t_start
+    summary = _finalize_summary(accs, cases_by_suite, ep, seed, limit, repeat,
+                                temperature, options, fp, duration)
+    finished = time.strftime("%Y-%m-%d %H:%M:%S")
+    run_row.update({"status": "ok", "summary": summary, "finished_at": finished})
+    store.save_eval_run(run_row)
+    log("评测完成 %s：总通过率 %.1f%%（%d/%d）  总 tokens=%d  用时 %.1fs" % (
+        run_id, 100.0 * summary["totals"]["pass_rate"], summary["totals"]["passed"],
+        summary["totals"]["cases"], summary["totals"]["total_tokens"], duration))
+    return store.get_eval_run(run_id)

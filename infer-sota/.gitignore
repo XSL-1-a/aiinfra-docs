@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 # 真实服务器信息只留在本地，不入库（模板见 config/ssh_config.example）
 config/ssh_config
+# 评测端点（含 api_key）只留在本地，不入库（模板见 config/endpoints.example.json）
+config/endpoints.json
+.pytest_cache/
+
